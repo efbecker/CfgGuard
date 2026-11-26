@@ -101,3 +101,23 @@ def test_filecrypt_roundtrip(tmp_path):
     (tmp_path / "t").write_bytes(raw[: len(raw) - 100])
     with pytest.raises(ValueError):
         filecrypt.decrypt_file(tmp_path / "t", tmp_path / "c", "senha-forte")
+
+
+def test_ldap_lookup_mock(monkeypatch):
+    from ldap3 import MOCK_SYNC, Connection, Server
+
+    from cfgguard import ldap_auth
+
+    srv = Server("fake")
+    conn = Connection(srv, user="cn=svc,dc=x", password="p", client_strategy=MOCK_SYNC)
+    conn.strategy.add_entry("cn=svc,dc=x", {"userPassword": "p", "objectClass": "person"})
+    conn.strategy.add_entry("CN=Eduardo,OU=U,DC=x", {
+        "objectClass": "user", "sAMAccountName": "eduardo", "displayName": "Eduardo B",
+        "memberOf": ["CN=NOC,OU=G,DC=x"]})
+    conn.bind()
+    monkeypatch.setattr(ldap_auth, "_connect", lambda cfg, u, p: conn)
+    monkeypatch.setattr(conn, "unbind", lambda: None)
+    cfg = ldap_auth.LdapConfig(server_uris=["ldaps://fake"], user_base_dn="DC=x", nested_groups=False)
+    r = ldap_auth.lookup(cfg, "eduardo")
+    assert r.ok and r.display_name == "Eduardo B" and r.groups == ["CN=NOC,OU=G,DC=x"]
+    assert not ldap_auth.lookup(cfg, "ninguem").ok

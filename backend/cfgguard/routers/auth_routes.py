@@ -36,8 +36,13 @@ async def _ldap_login(username: str, password: str) -> tuple[dict | None, str]:
         return None, res.message
     mappings = [dict(m) for m in await db.pool().fetch("SELECT group_dn, role::text AS role, priority FROM ldap_group_mappings")]
     role = ldap_auth.resolve_role(res.groups, mappings, row["default_role"])
+    pre = await db.pool().fetchrow(
+        "SELECT role::text AS role, role_from_ldap FROM users WHERE username=$1 AND auth_source='ldap'", username)
+    if pre is not None and not pre["role_from_ldap"]:
+        role = pre["role"]  # usuário do AD cadastrado com perfil fixo: dispensa mapeamento de grupo
     if role is None:
-        return None, "Usuário autenticado no AD, mas sem grupo mapeado para um perfil do CfgGuard"
+        return None, ("Usuário autenticado no AD, mas sem perfil no CfgGuard: nenhum grupo dele está mapeado e o "
+                      "padrão é negar acesso. Mapeie um grupo ou cadastre o usuário em Usuários com perfil fixo.")
     u = await db.pool().fetchrow(
         """INSERT INTO users(username, display_name, email, auth_source, ldap_dn, role, role_from_ldap)
            VALUES ($1,$2,$3,'ldap',$4,$5,true)

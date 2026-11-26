@@ -33,6 +33,7 @@ class UserIn(BaseModel):
     is_active: bool = True
     password: str | None = None
     role_from_ldap: bool | None = None
+    auth_source: str = Field("local", pattern="^(local|ldap)$")
 
 
 USER_PUBLIC = """SELECT id, username, display_name, email, auth_source::text AS auth_source, role::text AS role,
@@ -46,6 +47,8 @@ async def list_users(user=Depends(require_admin)):
 
 @router.post("/users", status_code=201)
 async def create_user(body: UserIn, request: Request, user=Depends(require_admin)):
+    if body.auth_source == "ldap":
+        return await _create_ldap_user(body, request, user)
     if not body.password or len(body.password) < 10:
         raise HTTPException(400, "Senha obrigatória com pelo menos 10 caracteres")
     try:
@@ -57,6 +60,27 @@ async def create_user(body: UserIn, request: Request, user=Depends(require_admin
         raise unique_error(e)
     await audit.record("user.create", user=user, request=request, object_type="user", object_id=uid,
                        details={"username": body.username, "role": body.role})
+    return db.row(await db.pool().fetchrow(USER_PUBLIC + " WHERE id=$1", uid))
+
+
+async def _create_ldap_user(body: UserIn, request: Request, user) -> dict:
+    cfg, row = await ldap_auth.load_config(db.pool())
+    if cfg is None or not row["enabled"] or not cfg.server_uris:
+        raise HTTPException(400, "Configure e habilite o Active Directory antes de cadastrar usuários do AD")
+    res = await asyncio.to_thread(ldap_auth.lookup, cfg, body.username)
+    if not res.ok:
+        raise HTTPException(400, res.message)
+    try:
+        uid = await db.pool().fetchval(
+            """INSERT INTO users(username, display_name, email, auth_source, ldap_dn, role, role_from_ldap, is_active)
+               VALUES (lower($1),$2,$3,'ldap',$4,$5,$6,$7) RETURNING id""",
+            body.username, body.display_name or res.display_name, body.email or res.email, res.user_dn, body.role,
+            bool(body.role_from_ldap), body.is_active)
+    except asyncpg.UniqueViolationError as e:
+        raise unique_error(e)
+    await audit.record("user.create", user=user, request=request, object_type="user", object_id=uid,
+                       details={"username": body.username, "source": "ldap", "role": body.role,
+                                "role_from_ldap": bool(body.role_from_ldap)})
     return db.row(await db.pool().fetchrow(USER_PUBLIC + " WHERE id=$1", uid))
 
 
@@ -210,10 +234,31 @@ async def test_ldap_login(body: LdapLoginTest, request: Request, user=Depends(re
     res = await asyncio.to_thread(ldap_auth.authenticate, cfg, body.test_username, body.test_password)
     mappings = [dict(m) for m in await db.pool().fetch("SELECT group_dn, role::text AS role, priority FROM ldap_group_mappings")]
     role = ldap_auth.resolve_role(res.groups, mappings, body.default_role) if res.ok else None
+    note = None
+    pre = await db.pool().fetchrow("SELECT role::text AS role, role_from_ldap FROM users WHERE username=$1 "
+                                   "AND auth_source='ldap'", body.test_username)
+    if res.ok and pre is not None and not pre["role_from_ldap"]:
+        role, note = pre["role"], "perfil fixo do cadastro em Usuários"
     await audit.record("ldap.test_login", user=user, request=request, success=res.ok,
                        details={"username": body.test_username, "role": role})
     return {"ok": res.ok, "message": res.message, "user_dn": res.user_dn, "display_name": res.display_name,
-            "groups": res.groups, "resolved_role": role}
+            "groups": res.groups, "resolved_role": role, "role_note": note,
+            "mapped": {m["group_dn"].lower(): m["role"] for m in mappings}}
+
+
+@router.get("/ldap/lookup")
+async def ldap_lookup(username: str, user=Depends(require_admin)):
+    """Busca um usuário no AD com a configuração salva (sem a senha dele) e mostra o perfil que os grupos dariam."""
+    cfg, row = await ldap_auth.load_config(db.pool())
+    if cfg is None or not cfg.server_uris:
+        raise HTTPException(400, "Active Directory ainda não configurado")
+    res = await asyncio.to_thread(ldap_auth.lookup, cfg, username)
+    mappings = [dict(m) for m in await db.pool().fetch("SELECT group_dn, role::text AS role, priority FROM ldap_group_mappings")]
+    mapped = {m["group_dn"].lower(): m["role"] for m in mappings}
+    return {"ok": res.ok, "message": res.message, "user_dn": res.user_dn, "display_name": res.display_name,
+            "email": res.email, "enabled": row["enabled"],
+            "groups": [{"dn": g, "role": mapped.get(g.lower())} for g in res.groups],
+            "resolved_role": ldap_auth.resolve_role(res.groups, mappings, row["default_role"]) if res.ok else None}
 
 
 class MappingIn(BaseModel):

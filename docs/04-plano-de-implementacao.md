@@ -26,6 +26,7 @@ Status em 26/11/2026: **etapas 0 a 6 implementadas na v0.1.0**. A etapa 7 é con
 - Credenciais mostram que o segredo está armazenado e quando foi alterado (ele nunca volta para a tela).
 - No cadastro do ativo dá para escolher uma credencial existente ou criar uma nova ali mesmo ("+ Nova"), que fica reutilizável pelos outros ativos.
 - Teste de conexão SSH em etapas, com mensagem específica para cada falha: sem resposta TCP (rede/firewall/ACL), conexão recusada, sem banner SSH, algoritmos incompatíveis, handshake lento, autenticação recusada, credencial sem senha e prompt não reconhecido.
+- Usuários do AD podem ser cadastrados em Usuários (origem Active Directory, busca no AD sem senha), com perfil fixo ou definido pelos grupos; a tela do AD avisa quando nenhum grupo está mapeado, lista os grupos reais de um usuário com botão para mapear e alerta sobre LDAP sem criptografia. Um AD fora do ar não trava mais o login (cada servidor é tentado uma vez).
 - Tela de backup do banco refeita, com a seção "Conteúdo do banco agora" (contagem direta no PostgreSQL) para conferir o que está gravado.
 
 ## Decisões tomadas com o NOC

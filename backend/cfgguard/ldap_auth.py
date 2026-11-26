@@ -56,7 +56,8 @@ def _server_pool(cfg: LdapConfig) -> ServerPool:
                connect_timeout=cfg.timeout_seconds)
         for uri in cfg.server_uris
     ]
-    return ServerPool(servers, FIRST, active=True, exhaust=True)
+    # active=1: tenta cada servidor uma vez (active=True repetiria para sempre com o AD fora do ar)
+    return ServerPool(servers, FIRST, active=1, exhaust=True)
 
 
 def _connect(cfg: LdapConfig, user: str | None, password: str | None) -> Connection:
@@ -70,6 +71,13 @@ def _connect(cfg: LdapConfig, user: str | None, password: str | None) -> Connect
     return conn
 
 
+def _err(e: Exception) -> str:
+    if "no active server" in str(e):
+        return ("nenhum servidor do AD respondeu. Confira nome/IP, porta (ldaps 636, ldap 389) e firewall "
+                "entre o CfgGuard e o controlador de domínio")
+    return str(e)
+
+
 def test_connection(cfg: LdapConfig) -> LdapResult:
     try:
         conn = _connect(cfg, cfg.bind_dn, cfg.bind_password)
@@ -77,7 +85,7 @@ def test_connection(cfg: LdapConfig) -> LdapResult:
         conn.unbind()
         return LdapResult(True, f"Conexão e bind OK ({who or cfg.bind_dn})")
     except Exception as e:  # noqa: BLE001
-        return LdapResult(False, f"Falha: {e}")
+        return LdapResult(False, f"Falha: {_err(e)}")
 
 
 def _find_user(conn: Connection, cfg: LdapConfig, username: str):
@@ -103,7 +111,7 @@ def authenticate(cfg: LdapConfig, username: str, password: str) -> LdapResult:
     try:
         svc = _connect(cfg, cfg.bind_dn, cfg.bind_password)
     except Exception as e:  # noqa: BLE001
-        return LdapResult(False, f"Falha ao conectar no AD: {e}")
+        return LdapResult(False, f"Falha ao conectar no AD: {_err(e)}")
     try:
         entry = _find_user(svc, cfg, username)
         if entry is None:
@@ -121,6 +129,27 @@ def authenticate(cfg: LdapConfig, username: str, password: str) -> LdapResult:
             display_name=str(entry.displayName) if "displayName" in entry and entry.displayName else None,
             email=str(entry.mail) if "mail" in entry and entry.mail else None,
             groups=groups,
+        )
+    finally:
+        svc.unbind()
+
+
+def lookup(cfg: LdapConfig, username: str) -> LdapResult:
+    """Busca o usuário com a conta de serviço (sem a senha dele), para cadastrar e mostrar os grupos."""
+    try:
+        svc = _connect(cfg, cfg.bind_dn, cfg.bind_password)
+    except Exception as e:  # noqa: BLE001
+        return LdapResult(False, f"Falha ao conectar no AD: {_err(e)}")
+    try:
+        entry = _find_user(svc, cfg, username)
+        if entry is None:
+            return LdapResult(False, f"Usuário '{username}' não encontrado em {cfg.user_base_dn or '(base vazia)'}")
+        return LdapResult(
+            True, "Encontrado no AD",
+            user_dn=entry.entry_dn,
+            display_name=str(entry.displayName) if "displayName" in entry and entry.displayName else None,
+            email=str(entry.mail) if "mail" in entry and entry.mail else None,
+            groups=_groups(svc, cfg, entry),
         )
     finally:
         svc.unbind()
