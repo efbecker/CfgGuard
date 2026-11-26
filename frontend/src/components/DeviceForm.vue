@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
 import { get, post, put } from '../api'
+import { CRED_KINDS, dt } from '../format'
 
 const props = defineProps({ device: { type: Object, default: null } })
 const emit = defineEmits(['saved', 'cancel'])
@@ -40,6 +41,26 @@ const policyOptions = computed(() => [{ id: null, name: '— política global �
 const platformLabel = (p) => `${p.vendor} · ${p.name}`
 const crits = [{ v: null, l: '— herdar do cliente —' }, { v: 1, l: '1 · Crítica' }, { v: 2, l: '2 · Alta' }, { v: 3, l: '3 · Média' }, { v: 4, l: '4 · Baixa' }]
 
+// ------------------------------------------------ nova credencial sem sair do ativo
+const cDialog = ref(false)
+const c = ref({})
+const selectedCred = computed(() => opts.value.creds.find((x) => x.id === f.value.credential_id))
+const newKinds = computed(() => CRED_KINDS.filter((k) => (f.value.collection_method === 'api' ? k.value === 'api_token' : k.value !== 'api_token')))
+function openCred() {
+  const api = f.value.collection_method === 'api'
+  c.value = { name: `${f.value.hostname || 'ativo'}-${api ? 'api' : 'ssh'}`, kind: api ? 'api_token' : 'ssh_password',
+    username: '', secret: '', extra: '', description: f.value.hostname ? `Criada no cadastro de ${f.value.hostname}` : '' }
+  cDialog.value = true
+}
+async function saveCred() {
+  const body = { name: c.value.name, kind: c.value.kind, username: c.value.username || null, secret: c.value.secret,
+    extra: c.value.extra || null, description: c.value.description || null }
+  const r = await post('/api/credentials', body)
+  opts.value.creds = [...opts.value.creds, r].sort((a, b) => a.name.localeCompare(b.name))
+  f.value.credential_id = r.id
+  cDialog.value = false
+}
+
 async function save() {
   busy.value = true
   try {
@@ -68,9 +89,17 @@ async function save() {
     </div>
     <div class="two">
       <div class="f"><label>Credencial *</label>
-        <Select v-model="f.credential_id" :options="credOptions" optionLabel="name" optionValue="id" placeholder="Selecione" :disabled="credsDenied" />
+        <div class="row nowrap">
+          <Select v-model="f.credential_id" :options="credOptions" optionLabel="name" optionValue="id" placeholder="Selecione" :disabled="credsDenied" filter style="flex: 1; min-width: 0">
+            <template #option="{ option }"><div>{{ option.name }} <span class="small muted">{{ option.username }} · em uso por {{ option.usage_count }}</span></div></template>
+          </Select>
+          <GuardedButton role="admin" icon="pi pi-plus" label="Nova" severity="secondary" @click="openCred" />
+        </div>
         <span class="hint" v-if="credsDenied">Seu perfil não lista credenciais (requer Analista NOC).</span>
-        <span class="hint" v-else-if="!credOptions.length">Nenhuma credencial do tipo {{ f.collection_method === 'api' ? 'token de API' : 'SSH' }} — cadastre em Credenciais.</span></div>
+        <span class="hint" v-else-if="selectedCred"><i :class="selectedCred.has_secret ? 'pi pi-lock ok-text' : 'pi pi-exclamation-triangle err-text'" />
+          {{ selectedCred.has_secret ? `Segredo armazenado${selectedCred.username ? ' para ' + selectedCred.username : ''} (alterado em ${dt(selectedCred.secret_changed_at)})` : 'Credencial sem segredo armazenado' }}</span>
+        <span class="hint" v-else-if="!credOptions.length">Nenhuma credencial do tipo {{ f.collection_method === 'api' ? 'token de API' : 'SSH' }}: use "Nova" para criar aqui mesmo.</span>
+        <span class="hint" v-else>Escolha uma credencial existente ou crie uma nova; ela fica disponível para outros ativos.</span></div>
       <div class="f" v-if="f.collection_method === 'ssh'"><label>Template de comandos</label>
         <Select v-model="f.command_template_id" :options="templateOptions" optionLabel="name" optionValue="id" placeholder="— padrão da plataforma —" /></div>
       <div class="f" v-else><label>Validar certificado TLS</label><ToggleSwitch v-model="f.api_verify_tls" />
@@ -87,6 +116,22 @@ async function save() {
         <span class="hint">A tag <code>legacy-ssh</code> habilita algoritmos SSH antigos (equipamentos legados).</span></div>
     </div>
     <div class="f"><label>Observações</label><Textarea v-model="f.notes" rows="2" /></div>
+    <Dialog v-model:visible="cDialog" header="Nova credencial" modal :style="{ width: '560px', maxWidth: '96vw' }">
+      <div class="form">
+        <div class="two"><div class="f"><label>Nome *</label><InputText v-model="c.name" /></div>
+          <div class="f"><label>Tipo *</label><Select v-model="c.kind" :options="newKinds" optionLabel="label" optionValue="value" /></div></div>
+        <div class="f" v-if="c.kind !== 'api_token'"><label>Usuário *</label><InputText v-model="c.username" autocomplete="off" /></div>
+        <div class="f" v-if="c.kind === 'ssh_key'"><label>Chave privada *</label><Textarea v-model="c.secret" rows="5" class="mono" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----" /></div>
+        <div class="f" v-else><label>{{ c.kind === 'api_token' ? 'Token de API *' : 'Senha *' }}</label>
+          <Password v-model="c.secret" :feedback="false" toggleMask fluid autocomplete="new-password" /></div>
+        <div class="f" v-if="c.kind !== 'api_token'"><label>{{ c.kind === 'ssh_key' ? 'Passphrase da chave' : 'Senha de enable' }} (opcional)</label>
+          <Password v-model="c.extra" :feedback="false" toggleMask fluid autocomplete="new-password" /></div>
+        <span class="hint">Cifrada com AES-256-GCM. Fica na lista de Credenciais e pode ser reutilizada em outros ativos.</span>
+        <div class="row end"><Button label="Cancelar" text @click="cDialog = false" />
+          <Button label="Criar e usar neste ativo" icon="pi pi-lock" @click="saveCred"
+            :disabled="!c.name || !c.secret || (c.kind !== 'api_token' && !c.username)" /></div>
+      </div>
+    </Dialog>
     <div class="row between">
       <div class="row"><ToggleSwitch v-model="f.enabled" inputId="en" /><label for="en">Backup habilitado</label></div>
       <div class="row"><Button label="Cancelar" text @click="emit('cancel')" />
