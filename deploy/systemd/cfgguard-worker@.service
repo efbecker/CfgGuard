@@ -1,0 +1,24 @@
+[Unit]
+Description=CfgGuard - worker de coleta %i
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=cfgguard
+Group=cfgguard
+WorkingDirectory=/var/lib/cfgguard
+Environment=PATH=/opt/cfgguard/venv/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/opt/cfgguard/venv/bin/python -m cfgguard.worker
+Restart=always
+RestartSec=5
+TimeoutStopSec=150
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/cfgguard
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

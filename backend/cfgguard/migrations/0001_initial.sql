@@ -1,5 +1,5 @@
 -- CfgGuard — modelagem relacional inicial (PostgreSQL 17)
--- Rascunho de referência; na implementação vira a primeira migração Alembic.
+-- Migração 0001 (aplicada por cfgguard.db.migrate).
 
 CREATE EXTENSION IF NOT EXISTS citext;
 
@@ -146,10 +146,13 @@ CREATE TABLE command_templates (
     pre_commands    text[]      NOT NULL DEFAULT '{}',   -- ex. {"terminal length 0"}
     commands        text[]      NOT NULL,                -- ex. {"show running-config"}
     prompt_pattern  text,                                -- regex do prompt
+    pager_pattern   text,                                -- regex do paginador (--More--) → envia espaço
+    enable_command  text,                                -- ex. "enable" (usa extra_enc como senha)
     strip_patterns  text[]      NOT NULL DEFAULT '{}',   -- regex de linhas voláteis a remover
     netmiko_device_type text,                            -- quando driver = netmiko
     timeout_seconds integer     NOT NULL DEFAULT 120,
-    is_builtin      boolean     NOT NULL DEFAULT false,  -- seed; editável como cópia
+    description     text,
+    is_builtin      boolean     NOT NULL DEFAULT false,  -- veio do catálogo inicial
     updated_at      timestamptz NOT NULL DEFAULT now()
 );
 ALTER TABLE platforms

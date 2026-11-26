@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+/venv/
+.venv/
+frontend/node_modules/
+.pytest_cache/
+.ruff_cache/
+# frontend/dist é versionado de propósito: o servidor não precisa de Node.js

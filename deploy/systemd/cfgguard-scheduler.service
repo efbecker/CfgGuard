@@ -1,0 +1,22 @@
+[Unit]
+Description=CfgGuard - agendador
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=cfgguard
+Group=cfgguard
+WorkingDirectory=/var/lib/cfgguard
+Environment=PATH=/opt/cfgguard/venv/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/opt/cfgguard/venv/bin/python -m cfgguard.scheduler
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/cfgguard
+
+[Install]
+WantedBy=multi-user.target

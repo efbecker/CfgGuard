@@ -1,0 +1,64 @@
+:root {
+  --cg-ok: #22c55e; --cg-changed: #38bdf8; --cg-failed: #ef4444; --cg-stale: #f59e0b; --cg-running: #a78bfa;
+  --cg-unknown: #64748b; --cg-disabled: #334155;
+  --cg-bg: #f4f6fa; --cg-panel: #ffffff; --cg-border: #e2e8f0; --cg-muted: #64748b; --cg-text: #0f172a;
+  --cg-sidebar: #0b1220; --cg-sidebar-text: #cbd5e1;
+  font-family: Inter, "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
+  font-size: 14px;
+}
+.app-dark {
+  --cg-bg: #080d18; --cg-panel: #0d1424; --cg-border: #1e293b; --cg-muted: #94a3b8; --cg-text: #e2e8f0;
+  --cg-sidebar: #060a13; --cg-sidebar-text: #94a3b8;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--cg-bg); color: var(--cg-text); }
+a { color: var(--p-primary-color); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code, pre, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+
+.page-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }
+.page-head h1 { font-size: 1.35rem; margin: 0; font-weight: 600; }
+.page-head .sub { color: var(--cg-muted); font-size: .9rem; margin-top: 2px; }
+.panel { background: var(--cg-panel); border: 1px solid var(--cg-border); border-radius: 10px; padding: 16px; }
+.panel + .panel { margin-top: 16px; }
+.grid > .panel, .grid > div > .panel:first-child { margin-top: 0; }
+.panel h2 { font-size: 1rem; margin: 0 0 12px; font-weight: 600; }
+.row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.row.end { justify-content: flex-end; }
+.row.between { justify-content: space-between; }
+.grow { flex: 1; }
+.grid { display: grid; gap: 16px; }
+.grid.c2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.grid.c3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.grid.c4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+@media (max-width: 1100px) { .grid.c3, .grid.c4 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 700px) { .grid.c2, .grid.c3, .grid.c4 { grid-template-columns: 1fr; } }
+.muted { color: var(--cg-muted); }
+.small { font-size: .85rem; }
+.nowrap { white-space: nowrap; }
+.err-text { color: var(--cg-failed); }
+.form { display: grid; gap: 14px; }
+.form .f { display: flex; flex-direction: column; gap: 6px; }
+.form .f > label { font-size: .85rem; font-weight: 500; color: var(--cg-muted); }
+.form .f .hint { font-size: .78rem; color: var(--cg-muted); }
+.form .two { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.form .three { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 14px; }
+@media (max-width: 700px) { .form .two, .form .three { grid-template-columns: 1fr; } }
+.w-full { width: 100%; }
+.kv { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; font-size: .92rem; }
+.kv dt { color: var(--cg-muted); }
+.kv dd { margin: 0; }
+.stat { display: flex; flex-direction: column; gap: 4px; padding: 14px 16px; border-radius: 10px; background: var(--cg-panel);
+  border: 1px solid var(--cg-border); border-left: 4px solid var(--cg-unknown); }
+.stat .n { font-size: 1.9rem; font-weight: 700; line-height: 1; }
+.stat .l { color: var(--cg-muted); font-size: .85rem; }
+.stat.ok { border-left-color: var(--cg-ok); } .stat.failed { border-left-color: var(--cg-failed); }
+.stat.stale { border-left-color: var(--cg-stale); } .stat.running { border-left-color: var(--cg-running); }
+.stat.changed { border-left-color: var(--cg-changed); }
+.dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--cg-unknown); }
+.dot.ok { background: var(--cg-ok); } .dot.changed { background: var(--cg-changed); } .dot.failed { background: var(--cg-failed); }
+.dot.stale { background: var(--cg-stale); } .dot.running { background: var(--cg-running); } .dot.disabled { background: var(--cg-disabled); }
+.p-datatable .p-datatable-tbody > tr > td { padding: .45rem .7rem; }
+.p-datatable .p-datatable-thead > tr > th { padding: .55rem .7rem; font-size: .82rem; text-transform: uppercase; letter-spacing: .02em; }
+.empty { padding: 32px; text-align: center; color: var(--cg-muted); }

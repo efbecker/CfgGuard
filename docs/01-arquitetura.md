@@ -1,23 +1,23 @@
 # CfgGuard — Stack e Arquitetura
 
-> Status: proposta inicial de design (fase 0). Nada aqui é definitivo até a Etapa 1 começar.
+> Status: implementado (v0.1.0). Este documento descreve a arquitetura como ela está no código.
 
 ## 1. Stack escolhida
 
 | Camada | Escolha | Por quê |
 |---|---|---|
-| Backend / API | **Python 3.13** (nativo do Debian 13) + **FastAPI** + **Uvicorn** | Ecossistema de automação de rede mais maduro que existe (Scrapli, Netmiko, asyncssh, ldap3, TTP). `asyncio` nativo permite centenas de conexões SSH/HTTP simultâneas com pouca RAM. Tipagem com Pydantic v2 e OpenAPI automático. |
-| ORM / migrações | **SQLAlchemy 2 (async)** + **asyncpg** + **Alembic** | Padrão de mercado, migrações versionadas e reprodutíveis pelo `install.sh`. |
-| Coleta SSH | **Scrapli** (transporte asyncssh) + **Netmiko** como fallback (thread pool) | Scrapli é assíncrono e rápido; Netmiko cobre plataformas exóticas. Ambos atrás de uma interface única de *driver*. |
+| Backend / API | **Python 3.13** (nativo do Debian 13) + **FastAPI** + **Uvicorn** | Ecossistema de automação de rede mais maduro que existe (asyncssh, ldap3, httpx). `asyncio` nativo permite centenas de conexões SSH/HTTP simultâneas com pouca RAM. Tipagem com Pydantic v2 e OpenAPI automático (`/api/docs`). |
+| Acesso a dados / migrações | **asyncpg** com SQL explícito + migrações SQL numeradas (`backend/cfgguard/migrations/NNNN_*.sql`) | Sem ORM: o esquema SQL é a fonte da verdade, as consultas do painel são legíveis e o runner de migrações tem 30 linhas (transação + advisory lock). |
+| Coleta SSH | **asyncssh** com driver `ssh_generic` dirigido por templates | Shell interativo com detecção de prompt, paginador (`--More--`), enable e limpeza de ANSI/backspace. Novos fabricantes = novo template na interface, sem código. Drivers específicos podem ser adicionados por *entry point*. |
 | Coleta API | **httpx** (async, HTTP/2, TLS configurável) | Cliente FortiOS REST e futuros fabricantes. |
 | Fila / workers | **Fila própria no PostgreSQL** (`SELECT … FOR UPDATE SKIP LOCKED` + `LISTEN/NOTIFY`) | Zero componentes extras (sem Redis/RabbitMQ). A tabela de jobs é ao mesmo tempo fila, histórico e fonte do Painel NOC. Escala horizontal subindo mais instâncias `cfgguard-worker@N`. |
-| Agendador | Serviço `cfgguard-scheduler` com **croniter** + *advisory lock* | Lê as agendas do banco, calcula `next_run_at` e enfileira jobs. O lock garante um único agendador ativo. |
+| Agendador | Serviço `cfgguard-scheduler` com **croniter** + *advisory lock* | Lê as agendas do banco, calcula `next_run_at` (com fuso e espalhamento) e enfileira jobs; dispara expurgo e backup do banco; recupera jobs de workers que morreram. O lock garante um único agendador ativo. |
 | Criptografia | **cryptography** — AES-256-GCM, envelope com `key_version` | Chave mestra fora do banco (`/etc/cfgguard/master.key`, 0600). Permite rotação de chave. |
 | Senhas locais | **argon2id** (argon2-cffi) | Recomendação OWASP atual. |
 | AD / LDAP | **ldap3** (LDAPS e StartTLS) | Puro Python, sem dependências nativas, suporta *bind* de serviço + busca de grupos aninhados. |
-| Frontend | **Vue 3 + TypeScript + Vite + PrimeVue 4 + Tailwind CSS** | PrimeVue tem DataTable de alta densidade com virtual scroll, tema escuro nativo e componentes prontos (formulários, toasts, diálogos) — acabamento corporativo com pouco código. SPA estática servida direto pelo Apache: custo zero de runtime no servidor. |
-| Diff visual | **Monaco Diff Editor** (carregado sob demanda) | Lado a lado, virtualizado (aguenta configs de FortiGate com 50k+ linhas), realce de sintaxe, navegação entre alterações. |
-| Tempo real | **Server-Sent Events** alimentado por `LISTEN/NOTIFY` | Mais simples que WebSocket para fluxo servidor → navegador; passa limpo pelo `mod_proxy_http`. WebSocket só para o log ao vivo do provisionador. |
+| Frontend | **Vue 3 + Vite + PrimeVue 4** (tema Aura) | DataTable de alta densidade, tema escuro nativo e componentes prontos — acabamento corporativo com pouco código. A SPA compilada (`frontend/dist`) é versionada no Git e servida direto pelo Apache: o servidor **não precisa de Node.js**. |
+| Diff visual | **difflib no servidor** + tabela lado a lado no navegador | Trechos iguais recolhidos (contexto de 5 linhas), navegação entre alterações, opção de arquivo completo. Leve, sem dependência pesada no cliente. |
+| Tempo real | **Server-Sent Events** alimentado por `LISTEN/NOTIFY` | Mais simples que WebSocket para fluxo servidor → navegador; passa limpo pelo `mod_proxy_http` (`flushpackets=on`). Também usado no log ao vivo do provisionador. |
 | Banco | **PostgreSQL 17** (Debian 13) com compressão TOAST **lz4** | Textos de configuração comprimidos de forma transparente; deduplicação por SHA-256. |
 | Web server | **Apache2** (`mod_proxy`, `mod_proxy_http`, `mod_proxy_wstunnel`, `mod_ssl`, `mod_headers`) | Requisito do ambiente. Serve a SPA estática e faz proxy reverso de `/api`. |
 | Processos | **systemd** | `cfgguard-web`, `cfgguard-scheduler`, `cfgguard-worker@.service` (template, N instâncias). |
@@ -72,9 +72,11 @@
 ### 2.2 FortiGate e VDOMs
 
 - Descoberta automática de VDOMs via `GET /api/v2/cmdb/system/vdom` (job `vdom_discovery`, também executado a cada backup). VDOMs novos aparecem como alvos “sem cliente” para o analista vincular.
-- Backup **global** (`scope=global`) e **por VDOM** (`scope=vdom&vdom=<nome>`) via `/api/v2/monitor/system/config/backup`. O driver detecta a versão do FortiOS e usa GET (≤ 7.4) ou POST com corpo JSON (7.6+).
+- Backup **global** (`scope=global`) e **por VDOM** (`scope=vdom&vdom=<nome>`) via `/api/v2/monitor/system/config/backup`. O driver detecta a versão do FortiOS e tenta POST com corpo JSON (7.4+) ou GET (versões anteriores), com fallback automático entre os dois.
+- Em equipamentos sem VDOM, o alvo é único (`device`). Ao detectar multi-VDOM, o alvo vira `global` preservando o histórico.
+- Senhas `ENC` que o FortiOS re-cifra a cada exportação são mascaradas só para o cálculo do hash (configurável), evitando versões falsas.
 - Cada VDOM é um `config_target` com seu próprio `customer_id`, histórico, diff e retenção. O alvo `global` pertence ao cliente dono do equipamento.
-- Fallback SSH (`show full-configuration` em `config global` e `config vdom / edit <vdom>`) para equipamentos sem API habilitada.
+- Fallback SSH: plataforma *Fortinet / FortiOS (SSH)* com o template `show` (configuração completa, sem separação por VDOM).
 
 ### 2.3 Drivers extensíveis
 
@@ -86,7 +88,7 @@ class CollectorDriver(Protocol):
     async def collect(self, ctx) -> list[ConfigArtifact]: ...
 ```
 
-Drivers são registrados por *entry points* Python; um novo fabricante = um módulo novo, sem tocar no núcleo. O `ssh_generic` é dirigido 100% por **templates de comando** editáveis na interface (comandos de pré-execução como `terminal length 0`, comandos de extração, regex de prompt, regex de limpeza, timeout). Seeds iniciais: Cisco IOS/IOS-XE/NX-OS, Juniper JunOS, MikroTik RouterOS, Huawei VRP, HPE Comware/Aruba, FortiOS via SSH.
+Drivers são registrados por *entry points* Python (`cfgguard.collectors`); um novo fabricante com API = um módulo novo, sem tocar no núcleo. O `ssh_generic` é dirigido 100% por **templates de comando** editáveis na interface (pré-comandos como `terminal length 0`, comandos de extração, regex de prompt e de paginador, comando de enable, regex de linhas voláteis, timeout). Templates iniciais: FortiOS (SSH), Cisco IOS/IOS-XE, NX-OS, ASA, Juniper JunOS, MikroTik RouterOS, Huawei VRP, HPE Comware, Aruba AOS-CX, Dell OS10 e Linux genérico. Equipamentos legados: a tag `legacy-ssh` no ativo habilita algoritmos SSH antigos.
 
 ### 2.4 Segurança
 
@@ -96,7 +98,8 @@ Drivers são registrados por *entry points* Python; um novo fabricante = um mód
 - **Auditoria**: login/logout/falha, visualização e download de configuração, criação/alteração de credenciais, Backup Agora, alterações de LDAP/retenção/provisionamento. Tabela *append-only* (sem UPDATE/DELETE para o usuário da aplicação; expurgo só por rotina própria).
 - **Telão do NOC**: token de *kiosk* somente leitura e escopo apenas ao painel, para a TV não precisar de sessão de analista.
 - **Modo setup**: enquanto não há banco configurado, a aplicação sobe apenas com o assistente, protegido por um token de uso único impresso pelo `install.sh`.
-- **Privilégios**: a aplicação roda como usuário de sistema `cfgguard` sem shell. O provisionamento local do PostgreSQL usa uma regra `sudoers` que permite **somente** `/opt/cfgguard/deploy/scripts/provision-local-pg.sh`.
+- **Privilégios**: a aplicação roda como usuário de sistema `cfgguard` sem shell. O provisionamento local do PostgreSQL usa uma regra `sudoers` que permite **somente** `/opt/cfgguard/deploy/scripts/provision-pg.sh` (root:root, valida todos os parâmetros). Workers e agendador rodam com `NoNewPrivileges` e `ProtectSystem=strict`.
+- **Sem microsserviços**: um servidor, três serviços systemd (web, worker, agendador) e o PostgreSQL. Não há Redis, fila externa, Docker nem orquestrador.
 
 ### 2.5 Layout no servidor
 
@@ -105,11 +108,12 @@ Drivers são registrados por *entry points* Python; um novo fabricante = um mód
 | `/opt/cfgguard/` | checkout Git (tag de release) |
 | `/opt/cfgguard/venv/` | virtualenv Python |
 | `/opt/cfgguard/frontend/dist/` | SPA compilada (DocumentRoot) |
-| `/etc/cfgguard/cfgguard.env` | configuração (DSN do banco, URL base, concorrência) — 0640 root:cfgguard |
+| `/etc/cfgguard/cfgguard.env` | configuração (concorrência, sessão, log) — 0640 root:cfgguard |
 | `/etc/cfgguard/master.key` | chave mestra AES-256 — 0400 cfgguard |
 | `/var/lib/cfgguard/db-backups/` | dumps do PostgreSQL |
 | `/var/lib/cfgguard/provisioning/` | logs do assistente de provisionamento |
-| `/var/log/cfgguard/` | logs da aplicação (também no journald) |
+| `/etc/cfgguard/database.env` | DSN do banco (escrito pelo assistente, 0600 cfgguard) |
+| journald | logs: `journalctl -u 'cfgguard-*' -f` |
 
 ### 2.6 Dimensionamento de referência
 

@@ -1,0 +1,131 @@
+# Catálogo inicial. Aplicado de forma idempotente (não sobrescreve edições).
+device_types:
+  - {code: firewall, name: Firewall, icon: pi-shield, sort_order: 10}
+  - {code: edge_router, name: Roteador de Borda, icon: pi-globe, sort_order: 20}
+  - {code: core_router, name: Roteador Core, icon: pi-sitemap, sort_order: 30}
+  - {code: switch, name: Switch, icon: pi-th-large, sort_order: 40}
+  - {code: load_balancer, name: Balanceador, icon: pi-arrows-h, sort_order: 50}
+  - {code: wireless, name: Controladora Wireless, icon: pi-wifi, sort_order: 60}
+  - {code: other, name: Outro, icon: pi-box, sort_order: 99}
+
+default_prompt: &prompt '[\w.\-@/:()~]+\s?[#>$%]\s*$'
+default_pager: &pager '(--\s?[Mm]ore\s?--|<--- More --->|---- More ----|-- More --)'
+
+command_templates:
+  - name: FortiOS (API)
+    platform: [Fortinet, FortiOS (API)]
+    commands: []
+    strip_patterns: ['^#conf_file_ver=', '^#buildno=']
+  - name: FortiOS (SSH)
+    platform: [Fortinet, FortiOS (SSH)]
+    commands: ['show']
+    prompt_pattern: '[\w.\-]+(\s\([\w.\-]+\))?\s?[#$]\s*$'
+    pager_pattern: *pager
+    strip_patterns: ['^#conf_file_ver=', '^#buildno=']
+  - name: Cisco IOS / IOS-XE
+    platform: [Cisco, IOS / IOS-XE]
+    pre_commands: ['terminal length 0', 'terminal width 511']
+    commands: ['show running-config']
+    prompt_pattern: '[\w.\-@/:()]+[#>]\s*$'
+    pager_pattern: *pager
+    enable_command: enable
+    strip_patterns: ['^Building configuration', '^Current configuration :', '^! Last configuration change', '^! NVRAM config last updated', '^ntp clock-period']
+  - name: Cisco NX-OS
+    platform: [Cisco, NX-OS]
+    pre_commands: ['terminal length 0']
+    commands: ['show running-config']
+    prompt_pattern: '[\w.\-@/:()]+#\s*$'
+    pager_pattern: *pager
+    strip_patterns: ['^!Time:', '^!Running configuration last done at', '^!Command: show running-config']
+  - name: Cisco ASA
+    platform: [Cisco, ASA]
+    pre_commands: ['terminal pager 0']
+    commands: ['show running-config']
+    prompt_pattern: '[\w.\-@/:()]+[#>]\s*$'
+    pager_pattern: '<--- More --->'
+    enable_command: enable
+    strip_patterns: ['^: Saved', '^: Written by', '^Cryptochecksum:']
+  - name: Juniper JunOS
+    platform: [Juniper, JunOS]
+    pre_commands: ['set cli screen-length 0', 'set cli screen-width 0']
+    commands: ['show configuration | display set | no-more']
+    prompt_pattern: '\S+@\S+[>#%]\s*$'
+    pager_pattern: '---\(more.*\)---'
+    strip_patterns: ['^## Last commit', '^## Last changed']
+  - name: MikroTik RouterOS
+    platform: [MikroTik, RouterOS]
+    commands: ['/export terse']
+    prompt_pattern: '\[\S+@[^\]]+\]\s*>\s*$'
+    strip_patterns: ['^# .* by RouterOS', '^# software id']
+    description: "Use o usuário com sufixo +ct512w (ex.: backup+ct512w) para desativar cores e paginação."
+  - name: Huawei VRP
+    platform: [Huawei, VRP]
+    pre_commands: ['screen-length 0 temporary']
+    commands: ['display current-configuration']
+    prompt_pattern: '(<[\w\-.]+>|\[[~*]?[\w\-.]+\])\s*$'
+    pager_pattern: '---- More ----'
+    strip_patterns: ['^!Software Version', '^!Last configuration was', '^!Time:']
+  - name: HPE Comware
+    platform: [HPE, Comware]
+    pre_commands: ['screen-length disable']
+    commands: ['display current-configuration']
+    prompt_pattern: '(<[\w\-.]+>|\[[\w\-.]+\])\s*$'
+    pager_pattern: '---- More ----'
+    strip_patterns: []
+  - name: Aruba AOS-CX
+    platform: [Aruba, AOS-CX]
+    pre_commands: ['no page']
+    commands: ['show running-config']
+    prompt_pattern: '[\w.\-]+#\s*$'
+    pager_pattern: *pager
+    strip_patterns: ['^Current configuration:', '^!Version ArubaOS-CX', '^!export-password']
+  - name: Dell OS10
+    platform: [Dell, OS10]
+    pre_commands: ['terminal length 0']
+    commands: ['show running-configuration']
+    prompt_pattern: '[\w.\-]+#\s*$'
+    pager_pattern: *pager
+    strip_patterns: ['^! Version', '^! Last configuration change']
+  - name: Linux genérico
+    platform: [Genérico, Linux / Unix]
+    commands: ['cat /etc/network/interfaces']
+    prompt_pattern: '[\w.\-@:~/]+[$#]\s*$'
+    strip_patterns: []
+
+platforms:
+  - {vendor: Fortinet, name: FortiOS (API), driver: fortios_api, supports_vdoms: true}
+  - {vendor: Fortinet, name: FortiOS (SSH), driver: ssh_generic, supports_vdoms: false}
+  - {vendor: Cisco, name: IOS / IOS-XE, driver: ssh_generic}
+  - {vendor: Cisco, name: NX-OS, driver: ssh_generic}
+  - {vendor: Cisco, name: ASA, driver: ssh_generic}
+  - {vendor: Juniper, name: JunOS, driver: ssh_generic}
+  - {vendor: MikroTik, name: RouterOS, driver: ssh_generic}
+  - {vendor: Huawei, name: VRP, driver: ssh_generic}
+  - {vendor: HPE, name: Comware, driver: ssh_generic}
+  - {vendor: Aruba, name: AOS-CX, driver: ssh_generic}
+  - {vendor: Dell, name: OS10, driver: ssh_generic}
+  - {vendor: Genérico, name: Linux / Unix, driver: ssh_generic}
+
+schedules:
+  - {name: Diário 02:00, cron_expr: '0 2 * * *'}
+  - {name: Semanal domingo 03:00, cron_expr: '0 3 * * 0'}
+  - {name: A cada 6 horas, cron_expr: '0 */6 * * *'}
+
+retention_policies:
+  - {name: Padrão (365 dias / mín. 10 versões), keep_days: 365, min_versions: 10}
+  - {name: Últimas 50 versões, keep_versions: 50, min_versions: 1}
+  - {name: 90 dias, keep_days: 90, min_versions: 3}
+
+settings:
+  backup.stale_after_hours: 26
+  backup.default_schedule: Diário 02:00
+  retention.default_policy: Padrão (365 dias / mín. 10 versões)
+  retention.purge_cron: '30 4 * * *'
+  dbbackup.enabled: true
+  dbbackup.cron: '15 1 * * *'
+  dbbackup.keep_days: 14
+  jobs.keep_days: 90
+  audit.keep_days: 730
+  normalize.fortios_enc: true
+  worker.ssh_timeout_s: 30
+  ui.wall_refresh_s: 30

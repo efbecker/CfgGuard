@@ -4,108 +4,64 @@
 CfgGuard/
 ├── install.sh                      # instalação/atualização idempotente (curl | sudo bash)
 ├── README.md
-├── LICENSE
-├── CHANGELOG.md
-├── .github/
-│   └── workflows/
-│       ├── ci.yml                  # lint, testes, build do frontend, shellcheck do install.sh
-│       └── release.yml             # tag → tarball com frontend já compilado (opcional)
-│
-├── docs/
-│   ├── 01-arquitetura.md
-│   ├── 02-modelo-de-dados.md
-│   ├── 03-estrutura-do-repositorio.md
-│   ├── 04-plano-de-implementacao.md
-│   ├── schema/initial.sql
-│   └── adr/                        # Architecture Decision Records (uma decisão por arquivo)
+├── .github/workflows/ci.yml        # testes, lint, shellcheck e verificação do frontend compilado
+├── docs/                           # este design
 │
 ├── backend/
-│   ├── pyproject.toml              # dependências e entry points (drivers, CLI)
-│   ├── alembic.ini
-│   ├── migrations/                 # Alembic (versions/0001_initial.py …)
+│   ├── pyproject.toml              # dependências e entry points (CLI cfgguard-admin, drivers)
 │   ├── cfgguard/
-│   │   ├── main.py                 # app factory FastAPI (modo normal x modo setup)
-│   │   ├── settings.py             # lê /etc/cfgguard/cfgguard.env
-│   │   ├── db/
-│   │   │   ├── session.py          # engine async, LISTEN/NOTIFY
-│   │   │   └── models/             # SQLAlchemy: users, customers, devices, targets, versions, jobs…
-│   │   ├── schemas/                # Pydantic (entrada/saída da API)
-│   │   ├── api/
-│   │   │   ├── deps.py             # sessão, usuário atual, RBAC, CSRF
-│   │   │   └── routers/            # auth, customers, devices, targets, versions, diff, jobs,
-│   │   │                           # dashboard, events (SSE), credentials, templates, schedules,
-│   │   │                           # retention, ldap, users, audit, dbbackups, provisioning, setup
-│   │   ├── services/               # regras de negócio (backup, versionamento, diff, retenção, auditoria)
-│   │   ├── auth/                   # local (argon2id), ldap (ldap3), sessões, permissões
-│   │   ├── security/
-│   │   │   ├── crypto.py           # AES-256-GCM, rotação de chave
-│   │   │   └── redact.py           # mascara segredos em logs
-│   │   ├── collectors/
-│   │   │   ├── base.py             # protocolo CollectorDriver, ConfigArtifact, TargetSpec
-│   │   │   ├── registry.py         # carrega drivers via entry points
-│   │   │   ├── fortios_api.py      # FortiGate REST (global + VDOMs, GET/POST por versão)
-│   │   │   ├── ssh_generic.py      # Scrapli + command_templates
-│   │   │   ├── netmiko_driver.py   # fallback para plataformas exóticas
-│   │   │   └── normalize.py        # limpeza de linhas voláteis + hash
-│   │   ├── worker/
-│   │   │   ├── queue.py            # dequeue SKIP LOCKED, heartbeat, retry/backoff
-│   │   │   ├── runner.py           # loop asyncio com semáforo de concorrência
-│   │   │   ├── scheduler.py        # croniter + advisory lock
-│   │   │   └── tasks/              # device_backup, vdom_discovery, retention_purge, db_backup
-│   │   ├── provisioning/
-│   │   │   ├── local.py            # chama o helper via sudo restrito
-│   │   │   ├── remote_ssh.py       # asyncssh + sudo no servidor dedicado
-│   │   │   ├── steps.py            # passos idempotentes com log em streaming
-│   │   │   └── templates/          # postgresql.conf.d/cfgguard.conf.j2, pg_hba.conf.j2
-│   │   └── cli.py                  # cfgguard-admin: migrate, create-admin, rotate-key, seed
-│   ├── seeds/
-│   │   ├── device_types.yaml
-│   │   ├── platforms.yaml
-│   │   └── command_templates/      # cisco_ios.yaml, cisco_nxos.yaml, junos.yaml,
-│   │                               # routeros.yaml, huawei_vrp.yaml, comware.yaml, fortios_ssh.yaml
+│   │   ├── main.py                 # app FastAPI (modo setup x normal, serve a SPA sem Apache em dev)
+│   │   ├── settings.py             # lê /etc/cfgguard/cfgguard.env e database.env
+│   │   ├── db.py                   # pool asyncpg + runner de migrações SQL
+│   │   ├── migrations/             # 0001_initial.sql, 0002_…
+│   │   ├── seeds/                  # catálogo inicial (tipos, plataformas, templates, agendas, retenção)
+│   │   ├── auth.py                 # sessões, argon2id, RBAC, CSRF, token de kiosk
+│   │   ├── ldap_auth.py            # AD/LDAP (ldap3): teste, login, grupos aninhados, mapeamento
+│   │   ├── audit.py                # trilha de auditoria
+│   │   ├── security/               # crypto.py (AES-256-GCM), redact (mascara segredos em logs)
+│   │   ├── collectors/             # base, fortios_api, ssh_generic, normalize, registro de drivers
+│   │   ├── services/               # backup (versionamento/dedup), diff, retention, dbbackup, events
+│   │   ├── worker.py               # consumidor da fila (SKIP LOCKED) — systemd cfgguard-worker@N
+│   │   ├── scheduler.py            # cron + expurgo + backup do banco — systemd cfgguard-scheduler
+│   │   ├── provisioning.py         # assistente PostgreSQL local / remoto SSH / existente
+│   │   ├── routers/                # API REST (auth, inventory, devices, dashboard, admin, setup)
+│   │   └── cli.py                  # cfgguard-admin migrate | create-admin | check
 │   └── tests/
-│       ├── unit/
-│       ├── integration/            # PostgreSQL real (CI service container)
-│       └── fakes/                  # servidor SSH e API FortiOS simulados para teste de carga
+│       ├── test_unit.py            # pytest
+│       ├── e2e_smoke.py            # teste ponta a ponta contra uma instância rodando
+│       └── fakes/                  # SSH falso (Cisco-like, com --More-- e enable) e API FortiOS falsa (multi-VDOM)
 │
 ├── frontend/
-│   ├── package.json
-│   ├── vite.config.ts
-│   ├── tailwind.config.ts
+│   ├── package.json · vite.config.js · index.html
+│   ├── dist/                       # SPA compilada, versionada (o servidor não precisa de Node.js)
 │   └── src/
-│       ├── main.ts
-│       ├── router/                 # rotas + guarda de perfil
-│       ├── stores/                 # Pinia: auth, ui (tema), dashboard (SSE)
-│       ├── api/                    # cliente tipado gerado do OpenAPI
-│       ├── components/             # StatusBadge, HealthCounter, TargetGrid, DiffViewer, LiveLog…
-│       ├── layouts/                # AppLayout (menu lateral), WallLayout (sem chrome, fullscreen)
-│       ├── views/
-│       │   ├── LoginView.vue
-│       │   ├── DashboardView.vue
-│       │   ├── NocWallView.vue     # 1920x1080, fullscreen, tempo real
-│       │   ├── customers/  devices/  versions/ (lista, diff, download)  jobs/
-│       │   ├── admin/              # credenciais, templates, agendas, retenção, usuários,
-│       │   │                       # LDAP, auditoria, backup do banco, provisionamento
-│       │   └── setup/              # assistente de primeira execução
-│       └── styles/                 # tokens de tema claro/escuro
-│
+│       ├── main.js · router.js · api.js · live.js (SSE) · format.js · styles.css
+│       ├── stores/                 # auth (perfis), theme (dark mode)
+│       ├── layouts/AppLayout.vue
+│       ├── components/             # GuardedButton (avisa o perfil necessário), HealthTag, DeviceForm, JobDialog, LiveLog
+│       └── views/                  # Login, Setup, Dashboard, Wall (Painel NOC), Devices, DeviceDetail, Version, Diff,
+│           └── admin/              #   Customers, Jobs + Credenciais, Templates, Catálogo, Agendas, Usuários, LDAP,
+│                                   #   Auditoria, Backup do banco, Banco de dados, Telão, Configurações
 └── deploy/
-    ├── systemd/
-    │   ├── cfgguard-web.service
-    │   ├── cfgguard-scheduler.service
-    │   └── cfgguard-worker@.service
-    ├── apache/
-    │   └── cfgguard.conf.tpl       # VirtualHost 80→443, SPA, proxy /api, SSE, /ws, headers de segurança
-    ├── sudoers/
-    │   └── cfgguard                # permite só o helper de provisionamento local
-    ├── scripts/
-    │   └── provision-local-pg.sh   # instala/configura PostgreSQL local (chamado via sudo)
-    └── logrotate/
-        └── cfgguard
+    ├── systemd/                    # cfgguard-web, cfgguard-scheduler, cfgguard-worker@
+    ├── apache/cfgguard.conf.tpl    # VirtualHost 80→443, SPA, proxy /api, SSE, headers de segurança
+    ├── sudoers/cfgguard            # permite só o script de provisionamento
+    └── scripts/provision-pg.sh     # instala/configura PostgreSQL (local via sudo, remoto via SSH)
 ```
 
-## Convenções
+## Desenvolvimento
 
-- **Monorepo** simples: `backend/` e `frontend/` versionados juntos; uma tag Git = uma versão instalável.
-- `install.sh` na raiz para a URL raw ficar curta: `curl -sSL https://raw.githubusercontent.com/efbecker/CfgGuard/main/install.sh | sudo bash`.
-- O `install.sh` aceita `--version <tag>`, `--with-local-db`, `--domain <fqdn>`, `--cert <pem> --key <pem>` (ou gera autoassinado) e pode ser re-executado para atualizar: faz `git fetch`/checkout da tag, atualiza o venv, compila o frontend, roda `alembic upgrade head` e reinicia os serviços.
+```bash
+# backend
+python3 -m venv .venv && .venv/bin/pip install -e 'backend[dev]'
+export CFGGUARD_CONFIG_DIR=$PWD/.dev   # com cfgguard.env, master.key e setup.token
+.venv/bin/uvicorn cfgguard.main:app --reload --port 8000
+.venv/bin/python -m cfgguard.worker
+.venv/bin/python -m cfgguard.scheduler
+
+# frontend (proxy de /api para :8000)
+cd frontend && npm install && npm run dev
+
+# antes de commitar mudanças no frontend
+cd frontend && npm run build          # atualiza frontend/dist (versionado)
+```

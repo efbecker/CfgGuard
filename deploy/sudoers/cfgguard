@@ -1,0 +1,3 @@
+# CfgGuard: o assistente web pode provisionar o PostgreSQL LOCAL apenas por este script (root:root 0755, validado).
+Defaults:cfgguard !requiretty
+cfgguard ALL=(root) NOPASSWD: /opt/cfgguard/deploy/scripts/provision-pg.sh

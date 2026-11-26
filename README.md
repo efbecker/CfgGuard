@@ -1,16 +1,69 @@
 # CfgGuard
 
-Portal web interno do NOC para **backup automatizado e gestão de configurações** de ativos de rede (firewalls, roteadores de borda, switches), com suporte nativo a FortiGate/VDOMs, versionamento com diff lado a lado, retenção, AD/LDAP e Painel NOC para telão.
+Portal web **interno do NOC** para backup automatizado e gestão de configurações de ativos de rede (firewalls, roteadores de borda, switches) em datacenter com centenas de dispositivos.
 
-> Status: fase de design. Ainda não há código da aplicação.
+- Coleta via **API REST** (FortiGate/FortiOS, com **VDOMs** separados por cliente e backup **Global** independente) e via **SSH** com templates de comando por fabricante (Cisco, Juniper, MikroTik, Huawei, HPE, Aruba, Dell…).
+- **Versionamento** com deduplicação por hash, **diff lado a lado**, download e versões fixadas.
+- **Agendamento** cron, **Backup Agora**, workers assíncronos (dezenas de coletas simultâneas por worker).
+- **Retenção** global, por ativo ou por VDOM, com expurgo automático.
+- Credenciais cifradas (**AES-256-GCM**), contas locais + **Active Directory/LDAPS** com mapeamento de grupos, **auditoria**.
+- **Painel NOC** para telão FullHD em tempo real, com tela cheia e link de kiosk somente leitura.
+- **Dark mode** nativo.
+- **Assistente web** que provisiona o PostgreSQL local ou num servidor dedicado via SSH, e **backup do próprio banco** com retenção de 14 dias.
 
-## Documentação de design
+Stack: Python 3.13 · FastAPI · asyncpg · asyncssh · httpx · ldap3 · Vue 3 + PrimeVue · PostgreSQL · Apache2 · systemd. Sem microsserviços, sem Redis, sem Docker.
+
+## Instalação (Debian 13 Trixie ou superior)
+
+```bash
+curl -sSL https://raw.githubusercontent.com/efbecker/CfgGuard/main/install.sh | sudo bash
+```
+
+Ao final, o script mostra a URL e o **token de setup**. Abra `https://<servidor>/setup`, informe o token, escolha onde fica o PostgreSQL (local, servidor dedicado via SSH ou banco existente) e crie o administrador.
+
+Opções úteis (depois de `sudo bash -s --`):
+
+| Opção | Efeito |
+|---|---|
+| `--with-local-db` | já instala o PostgreSQL local (o assistente pula direto para a criação do admin) |
+| `--domain cfgguard.noc.local` | ServerName do Apache (padrão: `hostname -f`) |
+| `--cert /caminho.crt --key /caminho.key` | certificado da sua CA (padrão: autoassinado) |
+| `--workers 2 --concurrency 50` | instâncias de worker e coletas simultâneas por instância |
+| `--branch v0.2.0` | instala uma tag/branch específica |
+
+**Atualizar:** rode o mesmo comando de novo. O script atualiza o código, as dependências e o esquema do banco, e reinicia os serviços sem tocar na configuração nem nos dados.
+
+O servidor precisa de acesso aos repositórios do Debian, ao GitHub e ao PyPI durante a instalação. Se o repositório for privado, use `--repo https://<token>@github.com/efbecker/CfgGuard.git`.
+
+## Operação
+
+| | |
+|---|---|
+| Serviços | `systemctl status cfgguard-web cfgguard-scheduler 'cfgguard-worker@*'` |
+| Logs | `journalctl -u 'cfgguard-*' -f` |
+| Configuração | `/etc/cfgguard/` (`cfgguard.env`, `database.env`, `master.key`) |
+| Backups do banco | `/var/lib/cfgguard/db-backups/` (também pela interface) |
+| CLI | `sudo -u cfgguard /opt/cfgguard/venv/bin/cfgguard-admin check \| migrate \| create-admin <usuário>` |
+
+> **Guarde uma cópia de `/etc/cfgguard/master.key` em local seguro.** Ela não vai no backup do banco (por segurança), e sem ela as credenciais de um banco restaurado não podem ser decifradas.
+
+### Primeiros passos no portal
+
+1. **Credenciais**: cadastre o usuário SSH de backup e/ou o token de API do FortiGate (perfil de admin REST com leitura de `sysgrp`).
+2. **Clientes**: cadastre os clientes. Eles servem só para organizar e filtrar, porque clientes não acessam o portal.
+3. **Ativos**: cadastre o equipamento, escolha a plataforma e use **Testar conexão**, depois **Backup agora**.
+4. FortiGate multi-VDOM: após o primeiro backup aparecem os alvos `Global` e um por VDOM. Vincule cada VDOM ao seu cliente na tela do ativo.
+5. **Agendas e retenção**: ajuste a agenda padrão (diária 02:00) e a política de retenção padrão.
+6. **Active Directory**: configure, teste a conexão e o login e mapeie os grupos para Administrador, Analista NOC e Somente Leitura.
+7. **Telão do NOC**: gere um link de kiosk e abra-o na TV (tecla **F** para tela cheia).
+
+Equipamento com SSH antigo (algoritmos legados)? Adicione a tag `legacy-ssh` ao ativo.
+
+## Documentação
 
 1. [Stack e arquitetura](docs/01-arquitetura.md)
-2. [Modelagem relacional PostgreSQL](docs/02-modelo-de-dados.md) — DDL em [`docs/schema/initial.sql`](docs/schema/initial.sql)
-3. [Estrutura do repositório](docs/03-estrutura-do-repositorio.md)
-4. [Plano de implementação por etapas](docs/04-plano-de-implementacao.md)
+2. [Modelo de dados](docs/02-modelo-de-dados.md)
+3. [Estrutura do repositório e desenvolvimento](docs/03-estrutura-do-repositorio.md)
+4. [Plano por etapas e status](docs/04-plano-de-implementacao.md)
 
-## Stack (resumo)
-
-Python 3.13 + FastAPI + SQLAlchemy/asyncpg · Scrapli/Netmiko + httpx para coleta · fila de jobs no próprio PostgreSQL · Vue 3 + PrimeVue + Tailwind · PostgreSQL 17 · Apache2 + systemd · Debian 13.
+API: `https://<servidor>/api/docs` (OpenAPI).

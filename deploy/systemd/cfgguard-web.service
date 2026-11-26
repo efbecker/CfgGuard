@@ -1,0 +1,21 @@
+[Unit]
+Description=CfgGuard - aplicação web (API + assistente)
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=cfgguard
+Group=cfgguard
+WorkingDirectory=/var/lib/cfgguard
+Environment=PATH=/opt/cfgguard/venv/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/opt/cfgguard/venv/bin/uvicorn cfgguard.main:app --host 127.0.0.1 --port 8000 --proxy-headers --forwarded-allow-ips 127.0.0.1 --no-server-header --timeout-graceful-shutdown 10
+Restart=on-failure
+RestartSec=3
+# Sem NoNewPrivileges/ProtectSystem: o assistente de provisionamento local usa um sudo restrito (ver /etc/sudoers.d/cfgguard)
+PrivateTmp=yes
+ProtectHome=yes
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

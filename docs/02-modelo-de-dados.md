@@ -1,6 +1,6 @@
 # CfgGuard — Modelagem Relacional Inicial (PostgreSQL 17)
 
-DDL completo e validado: [`schema/initial.sql`](schema/initial.sql). Na Etapa 1 ele vira a primeira migração Alembic.
+DDL completo: [`backend/cfgguard/migrations/0001_initial.sql`](../backend/cfgguard/migrations/0001_initial.sql), aplicado automaticamente pela aplicação e pelo `install.sh`. Mudanças futuras entram como `0002_*.sql`, `0003_*.sql`…
 
 ## Diagrama (entidades principais)
 
