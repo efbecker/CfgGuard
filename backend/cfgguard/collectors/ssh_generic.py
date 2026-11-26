@@ -110,7 +110,11 @@ async def _open_shell(conn, ctx: DeviceContext) -> _Shell:
                                      errors="replace")
     shell = _Shell(proc, re.compile(t.prompt_pattern or DEFAULT_PROMPT, re.M),
                    re.compile(t.pager_pattern) if t.pager_pattern else None, float(t.timeout_seconds))
-    await shell.read_until_prompt(timeout=ctx.connect_timeout)
+    try:
+        await shell.read_until_prompt(timeout=ctx.connect_timeout)
+    except CollectionError as e:
+        raise CollectionError(f"{e}. Ajuste o regex de prompt do template se o prompt for diferente.") from None
+    ctx.note(f"Prompt detectado: {shell.last_prompt}")
     if t.enable_command and shell.last_prompt.endswith(">"):
         if not ctx.credential.extra:
             raise CollectionError("O template exige enable, mas a credencial não tem senha de enable")
@@ -122,26 +126,106 @@ async def _open_shell(conn, ctx: DeviceContext) -> _Shell:
     return shell
 
 
+async def _probe_tcp(ctx: DeviceContext) -> str:
+    """Etapa 1: abre só o TCP e lê o banner SSH, para separar problema de rede de problema de SSH/senha."""
+    host, port = ctx.address, ctx.port or 22
+    limit = min(ctx.connect_timeout, 15)
+    loop = asyncio.get_running_loop()
+    t0 = loop.time()
+    try:
+        reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout=limit)
+    except asyncio.TimeoutError:
+        raise CollectionError(
+            f"Sem resposta TCP de {host}:{port} em {limit}s. O pedido de conexão não foi respondido: "
+            "verifique rota, firewall/ACL de gerência, se o SSH está habilitado nessa interface e se IP/porta "
+            "estão corretos. Não é problema de senha, porque a autenticação nem chegou a acontecer."
+        ) from None
+    except ConnectionRefusedError:
+        raise CollectionError(
+            f"Conexão recusada em {host}:{port}: o equipamento (ou um firewall no caminho) rejeitou a conexão: SSH desabilitado, porta errada ou ACL com reject."
+        ) from None
+    except OSError as e:
+        raise CollectionError(f"Erro de rede ao conectar em {host}:{port}: {e.strerror or e}") from None
+    ms = int((loop.time() - t0) * 1000)
+    try:
+        banner = await asyncio.wait_for(reader.readline(), timeout=10)
+    except asyncio.TimeoutError:
+        banner = b""
+    finally:
+        writer.close()
+    banner_s = banner.decode("latin-1", "replace").strip()
+    if not banner_s.startswith("SSH-"):
+        raise CollectionError(
+            f"TCP {host}:{port} conectou em {ms} ms, mas o equipamento não enviou o banner SSH em 10s "
+            f"(recebido: {banner_s[:60]!r}). Possíveis causas: limite de sessões SSH atingido, serviço travado "
+            "ou outro serviço nessa porta."
+        )
+    ctx.note(f"TCP {host}:{port} OK em {ms} ms, servidor {banner_s}")
+    return banner_s
+
+
+async def _connect(ctx: DeviceContext):
+    """Conecta em etapas (TCP → handshake → autenticação) com mensagem específica para cada falha."""
+    cred = ctx.credential
+    if not cred.username:
+        raise CollectionError("A credencial vinculada não tem usuário preenchido")
+    if not cred.secret:
+        raise CollectionError("A credencial vinculada não tem senha/chave armazenada. Edite-a e informe a senha.")
+    await _probe_tcp(ctx)
+    try:
+        conn = await asyncssh.connect(**_connect_kwargs(ctx))
+    except asyncssh.PermissionDenied:
+        raise CollectionError(
+            f"Autenticação SSH recusada para o usuário '{cred.username}'. A rede e o SSH estão OK; o equipamento "
+            "rejeitou o login: senha/chave incorreta, usuário inexistente ou sem permissão de SSH, ou conta "
+            "bloqueada (RADIUS/TACACS fora do ar também causa isso)."
+        ) from None
+    except asyncssh.KeyExchangeFailed as e:
+        raise CollectionError(
+            f"Sem algoritmos SSH em comum com o equipamento ({e.reason}). Adicione a tag legacy-ssh ao ativo."
+        ) from None
+    except asyncio.TimeoutError:
+        raise CollectionError(
+            f"O TCP e o banner SSH responderam, mas o handshake/autenticação não terminou em {ctx.connect_timeout}s. "
+            "Pode ser algoritmo legado (tente a tag legacy-ssh), servidor de autenticação externo lento "
+            "(RADIUS/TACACS) ou um IPS no caminho."
+        ) from None
+    except asyncssh.DisconnectError as e:
+        raise CollectionError(f"O equipamento encerrou a conexão SSH: {e.reason}") from None
+    except OSError as e:
+        raise CollectionError(_friendly(e)) from None
+    ctx.note(f"Autenticado como {cred.username}")
+    return conn
+
+
 class SshGenericDriver:
     name = "ssh_generic"
 
     async def test_connection(self, ctx: DeviceContext) -> TestResult:
         try:
-            async with asyncssh.connect(**_connect_kwargs(ctx)) as conn:
-                shell = await _open_shell(conn, ctx)
-                prompt = shell.last_prompt
+            conn = await _connect(ctx)
+            async with conn:
                 server = conn.get_extra_info("server_version")
+                try:
+                    shell = await _open_shell(conn, ctx)
+                except CollectionError as e:
+                    return TestResult(False, f"Login OK, mas: {e}", {"server": server, "steps": ctx.log})
+                prompt = shell.last_prompt
                 shell.proc.close()
-            return TestResult(True, f"SSH OK — prompt detectado: {prompt or '(vazio)'}", {"server": server})
-        except (OSError, asyncssh.Error, CollectionError, asyncio.TimeoutError) as e:
-            return TestResult(False, _friendly(e))
+            return TestResult(True, f"SSH OK, prompt detectado: {prompt or '(vazio)'}",
+                              {"server": server, "steps": ctx.log})
+        except CollectionError as e:
+            return TestResult(False, str(e), {"steps": ctx.log})
+        except (OSError, asyncssh.Error, asyncio.TimeoutError) as e:
+            return TestResult(False, _friendly(e), {"steps": ctx.log})
 
     async def collect(self, ctx: DeviceContext) -> CollectResult:
         t = ctx.template
         if not t.commands:
             raise CollectionError("Template de comandos sem comandos de extração")
         try:
-            async with asyncssh.connect(**_connect_kwargs(ctx)) as conn:
+            conn = await _connect(ctx)
+            async with conn:
                 shell = await _open_shell(conn, ctx)
                 for c in t.pre_commands:
                     await shell.send(c, timeout=30)
@@ -162,7 +246,7 @@ class SshGenericDriver:
             raise CollectionError(_friendly(e)) from e
         content = "\n".join(parts).strip("\n") + "\n"
         if len(content.strip()) < 10:
-            raise CollectionError("Saída vazia — verifique o template de comandos e o privilégio do usuário")
+            raise CollectionError("Saída vazia. Verifique o template de comandos e o privilégio do usuário")
         return CollectResult(artifacts=[ConfigArtifact(scope="device", content=content)])
 
 
@@ -170,9 +254,11 @@ def _friendly(e: BaseException) -> str:
     if isinstance(e, asyncssh.PermissionDenied):
         return "Autenticação SSH recusada (usuário/senha/chave)"
     if isinstance(e, asyncio.TimeoutError):
-        return "Tempo esgotado ao conectar via SSH"
+        return "Tempo esgotado durante a sessão SSH"
     if isinstance(e, ConnectionRefusedError):
         return "Conexão recusada (porta SSH fechada?)"
+    if isinstance(e, asyncssh.Error):
+        return f"Erro SSH: {e.reason}"
     if isinstance(e, OSError) and e.strerror:
         return f"Erro de rede: {e.strerror}"
     return f"{type(e).__name__}: {e}"

@@ -12,9 +12,11 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from .. import audit, db, ldap_auth
-from ..auth import hash_password, require_admin, require_operator, require_viewer, sha256
+from ..auth import SESSION_COOKIE, hash_password, require_admin, require_operator, require_viewer, sha256
 from ..scheduler import next_run
 from ..security import crypto
+from ..security import filecrypt
+from ..services import dbbackup
 from ..services.backup import enqueue_system_job
 from ..settings import load_settings
 from .util import build_insert, build_update, fk_error, not_found, unique_error
@@ -242,7 +244,7 @@ async def del_mapping(mid: int, request: Request, user=Depends(require_admin)):
 # ------------------------------------------------------------------ configurações globais
 SETTINGS_SCHEMA = {
     "backup.stale_after_hours": int, "backup.default_schedule_id": int, "retention.default_policy_id": int,
-    "retention.purge_cron": str, "dbbackup.enabled": bool, "dbbackup.cron": str, "dbbackup.keep_days": int,
+    "retention.purge_cron": str, "dbbackup.enabled": bool, "dbbackup.cron": str,
     "jobs.keep_days": int, "audit.keep_days": int, "normalize.fortios_enc": bool, "worker.ssh_timeout_s": int,
     "ui.wall_refresh_s": int,
 }
@@ -487,18 +489,80 @@ async def revoke_kiosk(kid: int, request: Request, user=Depends(require_admin)):
 
 
 # ------------------------------------------------------------------ backup do banco
+DB_FREQ = {"hourly": "A cada hora", "6h": "A cada 6 horas", "12h": "A cada 12 horas", "daily": "Diário",
+           "weekly": "Semanal"}
+
+
+def dbbackup_cron(freq: str, hhmm: str, weekday: int) -> str:
+    h, m = (int(x) for x in hhmm.split(":"))
+    return {
+        "hourly": f"{m} * * * *",
+        "6h": f"{m} {h % 6}-23/6 * * *",
+        "12h": f"{m} {h % 12}-23/12 * * *",
+        "daily": f"{m} {h} * * *",
+        "weekly": f"{m} {h} * * {weekday}",
+    }[freq]
+
+
+async def _db_backup_settings(conn) -> dict:
+    keys = ("dbbackup.enabled", "dbbackup.frequency", "dbbackup.time", "dbbackup.weekday", "dbbackup.keep_count",
+            "dbbackup.cron")
+    v = {k.split(".", 1)[1]: await db.get_setting(k, None, conn=conn) for k in keys}
+    v["has_password"] = await db.get_setting("dbbackup.password", None, conn=conn) is not None
+    v["timezone"] = "America/Sao_Paulo"
+    return v
+
+
 @router.get("/db-backups")
 async def list_db_backups(user=Depends(require_admin)):
-    rows = db.rows(await db.pool().fetch(
-        """SELECT b.id, b.status::text AS status, b.trigger::text AS trigger, u.username AS requested_by, b.file_name,
-                  b.size_bytes, encode(b.sha256,'hex') AS sha256, b.started_at, b.finished_at, b.deleted_at, b.error_message
-             FROM db_backups b LEFT JOIN users u ON u.id=b.requested_by ORDER BY b.id DESC LIMIT 500"""))
+    async with db.pool().acquire() as conn:
+        rows = db.rows(await conn.fetch(
+            """SELECT b.id, b.status::text AS status, b.trigger::text AS trigger, b.origin, u.username AS requested_by,
+                      b.file_name, b.size_bytes, encode(b.sha256,'hex') AS sha256, b.started_at, b.finished_at,
+                      b.deleted_at, b.error_message, b.encrypted, b.contents, b.message, b.restored_at
+                 FROM db_backups b LEFT JOIN users u ON u.id=b.requested_by ORDER BY b.id DESC LIMIT 500"""))
+        settings = await _db_backup_settings(conn)
+        stats = await dbbackup.collect_stats(conn)
     s = load_settings()
-    total = sum(f.stat().st_size for f in s.db_backup_dir.glob("*.dump")) if s.db_backup_dir.exists() else 0
-    settings = {k: await db.get_setting(k) for k in ("dbbackup.enabled", "dbbackup.cron", "dbbackup.keep_days")}
-    nxt = await db.get_setting("scheduler.next.db_backup")
-    return {"items": rows, "total_bytes": total, "directory": str(s.db_backup_dir), "settings": settings,
-            "next_run_at": nxt}
+    d = s.db_backup_dir
+    total = sum(f.stat().st_size for f in d.iterdir() if f.is_file()) if d.exists() else 0
+    nxt = None
+    if settings["enabled"] and settings["cron"] and croniter.is_valid(settings["cron"]):
+        nxt = next_run(settings["cron"])
+    return {"items": rows, "total_bytes": total, "directory": str(d), "settings": settings, "next_run_at": nxt,
+            "frequencies": DB_FREQ, "stats": stats, "stat_labels": dbbackup.STAT_TABLES,
+            "restore": dbbackup.RESTORE.public()}
+
+
+class DbBackupSchedule(BaseModel):
+    enabled: bool
+    frequency: str = Field(pattern="^(hourly|6h|12h|daily|weekly)$")
+    time: str = Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    weekday: int = Field(0, ge=0, le=6)
+    keep_count: int = Field(14, ge=1, le=1000)
+    password: str | None = None        # None = mantém; "" = remove; texto = nova senha
+    clear_password: bool = False
+
+
+@router.put("/db-backups/schedule")
+async def save_db_backup_schedule(body: DbBackupSchedule, request: Request, user=Depends(require_admin)):
+    cron = dbbackup_cron(body.frequency, body.time, body.weekday)
+    async with db.pool().acquire() as conn, conn.transaction():
+        for k, v in (("enabled", body.enabled), ("frequency", body.frequency), ("time", body.time),
+                     ("weekday", body.weekday), ("keep_count", body.keep_count), ("cron", cron)):
+            await db.set_setting(f"dbbackup.{k}", v, user["id"], conn=conn)
+        await conn.execute("DELETE FROM app_settings WHERE key='scheduler.next.db_backup'")
+        pw = "changed" if body.password else ("removed" if body.clear_password else "kept")
+        if body.password:
+            if len(body.password) < 8:
+                raise HTTPException(400, "A senha do backup precisa ter ao menos 8 caracteres")
+            await dbbackup.set_password(conn, body.password, user["id"])
+        elif body.clear_password:
+            await dbbackup.set_password(conn, None, user["id"])
+        rotated = await dbbackup.rotate(conn)
+    await audit.record("dbbackup.schedule", user=user, request=request,
+                       details={"enabled": body.enabled, "cron": cron, "keep_count": body.keep_count, "password": pw})
+    return {"ok": True, "cron": cron, "rotated": rotated}
 
 
 @router.post("/db-backups/run")
@@ -510,6 +574,81 @@ async def run_db_backup(request: Request, user=Depends(require_admin)):
         jid = await enqueue_system_job(conn, "db_backup", "manual", user["id"])
     await audit.record("dbbackup.manual", user=user, request=request, details={"job_id": jid})
     return {"job_id": jid}
+
+
+@router.put("/db-backups/upload")
+async def upload_db_backup(request: Request, user=Depends(require_admin)):
+    """Recebe o arquivo no corpo (application/octet-stream). Nome e senha vão nos cabeçalhos."""
+    from urllib.parse import unquote
+
+    name = unquote(request.headers.get("x-filename", "backup.dump"))
+    password = unquote(request.headers.get("x-backup-password", "")) or None
+    async with db.pool().acquire() as conn:
+        try:
+            res = await dbbackup.store_upload(conn, request.stream(), name, password, user["id"])
+        except filecrypt.BadPassword as e:
+            raise HTTPException(400, str(e))
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+    await audit.record("dbbackup.upload", user=user, request=request, object_id=res["id"],
+                       details={"file": name, "size": res["size"]})
+    return res
+
+
+class RestoreIn(BaseModel):
+    confirm: str
+    password: str | None = None
+
+
+@router.post("/db-backups/{bid}/restore", status_code=202)
+async def restore_db_backup(bid: int, body: RestoreIn, request: Request, user=Depends(require_admin)):
+    if body.confirm.strip().upper() != "RESTAURAR":
+        raise HTTPException(400, "Digite RESTAURAR para confirmar")
+    if dbbackup.RESTORE.running:
+        raise HTTPException(409, "Já existe uma restauração em andamento")
+    async with db.pool().acquire() as conn:
+        busy = await conn.fetchval("SELECT id FROM jobs WHERE kind='db_backup' AND status IN ('queued','running')")
+        if busy:
+            raise HTTPException(409, "Aguarde o backup do banco em andamento terminar")
+        r = await conn.fetchrow("SELECT file_name, encrypted, deleted_at, status::text AS status FROM db_backups "
+                                "WHERE id=$1", bid)
+        if r is None or r["deleted_at"] or r["status"] != "success":
+            raise not_found("Backup")
+        if r["encrypted"]:
+            path = load_settings().db_backup_dir / Path(r["file_name"]).name
+            try:
+                plain, temp = await dbbackup.plain_copy(path, body.password or await dbbackup.get_password(conn))
+                if temp:
+                    plain.unlink(missing_ok=True)
+            except filecrypt.BadPassword as e:
+                raise HTTPException(400, str(e))
+    await audit.record("dbbackup.restore_start", user=user, request=request, object_id=bid,
+                       details={"file": r["file_name"]})
+    token = request.cookies.get(SESSION_COOKIE)
+    dbbackup.RESTORE.running = True
+    dbbackup.RESTORE.task = asyncio.create_task(
+        dbbackup.restore(bid, body.password, user, sha256(token) if token else None))
+    return {"ok": True}
+
+
+@router.get("/db-backups/restore-status")
+async def restore_status(user=Depends(require_admin)):
+    return dbbackup.RESTORE.public()
+
+
+@router.delete("/db-backups/{bid}")
+async def delete_db_backup(bid: int, request: Request, user=Depends(require_admin)):
+    r = await db.pool().fetchrow("SELECT file_name, deleted_at FROM db_backups WHERE id=$1", bid)
+    if r is None:
+        raise not_found("Backup")
+    dbbackup.remove_file(r["file_name"])
+    if r["deleted_at"]:
+        await db.pool().execute("DELETE FROM db_backups WHERE id=$1", bid)
+    else:
+        await db.pool().execute("UPDATE db_backups SET deleted_at=now(), message=coalesce(message,'') || $2 "
+                                "WHERE id=$1", bid, f" · excluído por {user['username']}")
+    await audit.record("dbbackup.delete", user=user, request=request, object_id=bid, details={"file": r["file_name"]})
+    return {"ok": True}
 
 
 @router.get("/db-backups/{bid}/download")

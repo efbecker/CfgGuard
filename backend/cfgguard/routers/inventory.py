@@ -1,6 +1,9 @@
 """Clientes, tipos, plataformas, templates de comando e credenciais."""
 from __future__ import annotations
 
+import re
+import unicodedata
+
 import asyncpg
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field
@@ -15,7 +18,7 @@ router = APIRouter(prefix="/api", tags=["inventory"])
 
 # ------------------------------------------------------------------ clientes
 class CustomerIn(BaseModel):
-    code: str = Field(min_length=1, max_length=32)
+    code: str | None = Field(None, max_length=32)   # vazio = gerado a partir do nome
     name: str = Field(min_length=1, max_length=200)
     criticality: int = Field(3, ge=1, le=4)
     notes: str | None = None
@@ -34,8 +37,29 @@ async def list_customers(user=Depends(require_viewer)):
              FROM customers c ORDER BY c.name"""))
 
 
+def customer_code(name: str) -> str:
+    """'Armazém Cloud S.A.' -> 'ARMAZEM-CLOUD-SA'."""
+    s = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode().upper()
+    s = re.sub(r"[^A-Z0-9]+", "-", s.replace(".", "")).strip("-")
+    return (s[:24].rstrip("-")) or "CLIENTE"
+
+
+async def _unique_code(base: str, exclude_id: int | None = None) -> str:
+    code, n = base, 2
+    while await db.pool().fetchval("SELECT 1 FROM customers WHERE code=$1 AND id IS DISTINCT FROM $2", code,
+                                   exclude_id):
+        code, n = f"{base[:28]}-{n}", n + 1
+    return code
+
+
+@router.get("/customers/suggest-code")
+async def suggest_customer_code(name: str, user=Depends(require_viewer)):
+    return {"code": await _unique_code(customer_code(name))}
+
+
 @router.post("/customers", status_code=201)
 async def create_customer(body: CustomerIn, request: Request, user=Depends(require_operator)):
+    body.code = (body.code or "").strip().upper() or await _unique_code(customer_code(body.name))
     sql, args = build_insert("customers", body.model_dump(), CUSTOMER_COLS)
     try:
         r = await db.pool().fetchrow(sql, *args)
@@ -48,6 +72,7 @@ async def create_customer(body: CustomerIn, request: Request, user=Depends(requi
 
 @router.put("/customers/{cid}")
 async def update_customer(cid: int, body: CustomerIn, request: Request, user=Depends(require_operator)):
+    body.code = (body.code or "").strip().upper() or await _unique_code(customer_code(body.name), cid)
     sql, args = build_update("customers", body.model_dump(), CUSTOMER_COLS, touch=True)
     try:
         r = await db.pool().fetchrow(sql, cid, *args)
@@ -234,7 +259,8 @@ class CredentialIn(BaseModel):
 
 
 CRED_PUBLIC = """SELECT c.id, c.name, c.kind::text AS kind, c.username, c.description, c.key_version,
-       c.extra_enc IS NOT NULL AS has_extra, c.created_at, c.updated_at,
+       c.extra_enc IS NOT NULL AS has_extra, length(c.secret_enc) > 16 AS has_secret, c.secret_changed_at,
+       c.created_at, c.updated_at,
        (SELECT count(*) FROM devices d WHERE d.credential_id=c.id) AS usage_count
   FROM credentials c"""
 
@@ -257,8 +283,8 @@ async def create_credential(body: CredentialIn, request: Request, user=Depends(r
     try:
         cid = await db.pool().fetchval(
             """INSERT INTO credentials(name, kind, username, secret_enc, secret_nonce, extra_enc, extra_nonce,
-                                       key_version, description, created_by, updated_by)
-               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10) RETURNING id""",
+                                       key_version, description, created_by, updated_by, secret_changed_at)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10,now()) RETURNING id""",
             body.name, body.kind, body.username, ct, nonce, ect, enonce, crypto.KEY_VERSION, body.description,
             user["id"])
     except asyncpg.UniqueViolationError as e:
@@ -279,7 +305,8 @@ async def update_credential(cid: int, body: CredentialIn, request: Request, user
         changed = ["metadados"]
         if body.secret:
             ct, nonce = crypto.encrypt(body.secret)
-            await conn.execute("UPDATE credentials SET secret_enc=$2, secret_nonce=$3, key_version=$4 WHERE id=$1",
+            await conn.execute("UPDATE credentials SET secret_enc=$2, secret_nonce=$3, key_version=$4, secret_changed_at=now() "
+                               "WHERE id=$1",
                                cid, ct, nonce, crypto.KEY_VERSION)
             changed.append("segredo")
         if body.extra is not None:

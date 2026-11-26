@@ -61,3 +61,43 @@ def test_crypto_roundtrip(tmp_path, monkeypatch):
     ct, nonce = crypto.encrypt("segredo")
     assert b"segredo" not in ct
     assert crypto.decrypt(ct, nonce) == "segredo"
+
+
+def test_customer_code():
+    from cfgguard.routers.inventory import customer_code
+
+    assert customer_code("ARMAZEM CLOUD") == "ARMAZEM-CLOUD"
+    assert customer_code("Armazém Cloud S.A.") == "ARMAZEM-CLOUD-SA"
+    assert customer_code("  ") == "CLIENTE"
+
+
+def test_dbbackup_cron():
+    from croniter import croniter
+
+    from cfgguard.routers.admin import dbbackup_cron
+
+    assert dbbackup_cron("daily", "01:15", 0) == "15 1 * * *"
+    assert dbbackup_cron("weekly", "23:05", 6) == "5 23 * * 6"
+    for f in ("hourly", "6h", "12h"):
+        assert croniter.is_valid(dbbackup_cron(f, "14:30", 0))
+
+
+def test_filecrypt_roundtrip(tmp_path):
+    import os
+
+    import pytest
+
+    from cfgguard.security import filecrypt
+
+    src = tmp_path / "a"
+    src.write_bytes(os.urandom(filecrypt.CHUNK * 2 + 7))
+    filecrypt.encrypt_file(src, tmp_path / "b", "senha-forte")
+    assert filecrypt.is_encrypted(tmp_path / "b")
+    filecrypt.decrypt_file(tmp_path / "b", tmp_path / "c", "senha-forte")
+    assert (tmp_path / "c").read_bytes() == src.read_bytes()
+    with pytest.raises(filecrypt.BadPassword):
+        filecrypt.decrypt_file(tmp_path / "b", tmp_path / "c", "errada")
+    raw = (tmp_path / "b").read_bytes()
+    (tmp_path / "t").write_bytes(raw[: len(raw) - 100])
+    with pytest.raises(ValueError):
+        filecrypt.decrypt_file(tmp_path / "t", tmp_path / "c", "senha-forte")

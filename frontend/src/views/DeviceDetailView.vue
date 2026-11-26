@@ -106,7 +106,8 @@ function saved() { editing.value = false; load() }
         <GuardedButton role="admin" icon="pi pi-trash" text severity="danger" v-tooltip.bottom="'Excluir'" @click="removeDevice" aria-label="Excluir" />
       </div>
     </div>
-    <Message v-if="testResult" :severity="testResult.ok ? 'success' : 'error'" @close="testResult = null">{{ testResult.message }}</Message>
+    <Message v-if="testResult" :severity="testResult.ok ? 'success' : 'error'" @close="testResult = null">{{ testResult.message }}
+      <ul v-if="testResult.details?.steps?.length" class="small steps"><li v-for="(st, i) in testResult.details.steps" :key="i"><i class="pi pi-check" /> {{ st }}</li></ul></Message>
 
     <div class="grid c3">
       <div class="panel">

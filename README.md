@@ -42,10 +42,12 @@ O servidor precisa de acesso aos repositórios do Debian, ao GitHub e ao PyPI du
 | Serviços | `systemctl status cfgguard-web cfgguard-scheduler 'cfgguard-worker@*'` |
 | Logs | `journalctl -u 'cfgguard-*' -f` |
 | Configuração | `/etc/cfgguard/` (`cfgguard.env`, `database.env`, `master.key`) |
-| Backups do banco | `/var/lib/cfgguard/db-backups/` (também pela interface) |
+| Backups do banco | `/var/lib/cfgguard/db-backups/` (também pela interface, onde é possível baixar, enviar e restaurar) |
 | CLI | `sudo -u cfgguard /opt/cfgguard/venv/bin/cfgguard-admin check \| migrate \| create-admin <usuário>` |
 
-> **Guarde uma cópia de `/etc/cfgguard/master.key` em local seguro.** Ela não vai no backup do banco (por segurança), e sem ela as credenciais de um banco restaurado não podem ser decifradas.
+> **Guarde uma cópia de `/etc/cfgguard/master.key` em local seguro.** Ela não vai no backup do banco (por segurança), e sem ela as credenciais de um banco restaurado em outro servidor não podem ser decifradas. Se configurar senha nos backups do banco, guarde-a junto.
+
+**Restaurar o banco:** em *Backup do banco*, use **Restaurar** numa linha do histórico ou envie um arquivo `.dump`/`.dump.enc`. O CfgGuard verifica o arquivo, faz um backup de segurança do estado atual e roda o `pg_restore` numa transação única (se falhar, nada muda). Workers e agendador reiniciam sozinhos.
 
 ### Primeiros passos no portal
 

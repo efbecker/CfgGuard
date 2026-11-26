@@ -31,6 +31,10 @@
     # API (FastAPI em 127.0.0.1:8000). SSE precisa de flush imediato e sem compressão.
     ProxyPreserveHost On
     ProxyTimeout 3600
+    # envio de backup do banco para restauração (sem limite de tamanho só nessa rota)
+    <Location "/api/admin/db-backups/upload">
+        LimitRequestBody 0
+    </Location>
     RequestHeader set X-Forwarded-Proto "https"
     SetEnvIf Request_URI "^/api/(events|setup/provision/[^/]+/stream)" no-gzip=1
     ProxyPass        /api/events http://127.0.0.1:8000/api/events flushpackets=on

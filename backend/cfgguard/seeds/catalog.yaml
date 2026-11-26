@@ -123,7 +123,10 @@ settings:
   retention.purge_cron: '30 4 * * *'
   dbbackup.enabled: true
   dbbackup.cron: '15 1 * * *'
-  dbbackup.keep_days: 14
+  dbbackup.keep_count: 14
+  dbbackup.frequency: daily
+  dbbackup.time: '01:15'
+  dbbackup.weekday: 0
   jobs.keep_days: 90
   audit.keep_days: 730
   normalize.fortios_enc: true

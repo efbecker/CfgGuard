@@ -62,3 +62,5 @@ code, pre, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, m
 .p-datatable .p-datatable-tbody > tr > td { padding: .45rem .7rem; }
 .p-datatable .p-datatable-thead > tr > th { padding: .55rem .7rem; font-size: .82rem; text-transform: uppercase; letter-spacing: .02em; }
 .empty { padding: 32px; text-align: center; color: var(--cg-muted); }
+.steps { list-style: none; padding: 0; margin: .4rem 0 0; } .steps li { margin: .1rem 0; } .steps .pi { font-size: .75rem; margin-right: .3rem; }
+.ok-text { color: var(--cg-ok); }

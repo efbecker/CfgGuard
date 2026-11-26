@@ -11,12 +11,21 @@ const q = ref('')
 
 async function load() { rows.value = await get('/api/customers') }
 onMounted(load)
+const codeTouched = ref(false)
+// mesmo algoritmo do servidor: "Armazém Cloud S.A." -> "ARMAZEM-CLOUD-SA" (o servidor garante que é único)
+function slug(name) {
+  return (name || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/\./g, '')
+    .replace(/[^A-Z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24).replace(/-+$/, '')
+}
 function open(c) {
   f.value = c ? { ...c } : { code: '', name: '', criticality: 3, notes: '', is_active: true }
+  codeTouched.value = !!c
   dialog.value = true
 }
+function onName() { if (!codeTouched.value) f.value.code = slug(f.value.name) }
+function onCode() { codeTouched.value = !!f.value.code; f.value.code = (f.value.code || '').toUpperCase() }
 async function save() {
-  const body = { code: f.value.code, name: f.value.name, criticality: f.value.criticality, notes: f.value.notes || null, is_active: f.value.is_active }
+  const body = { code: f.value.code || null, name: f.value.name, criticality: f.value.criticality, notes: f.value.notes || null, is_active: f.value.is_active }
   if (f.value.id) await put(`/api/customers/${f.value.id}`, body)
   else await post('/api/customers', body)
   dialog.value = false
@@ -52,12 +61,13 @@ const crits = [{ v: 1, l: '1 · Crítica' }, { v: 2, l: '2 · Alta' }, { v: 3, l
     </div>
     <Dialog v-model:visible="dialog" :header="f.id ? 'Editar cliente' : 'Novo cliente'" modal :style="{ width: '520px' }">
       <div class="form">
-        <div class="two"><div class="f"><label>Código *</label><InputText v-model="f.code" placeholder="ACME" /></div>
+        <div class="f"><label>Nome *</label><InputText v-model="f.name" @input="onName" autofocus /></div>
+        <div class="two"><div class="f"><label>Código</label><InputText v-model="f.code" @input="onCode" placeholder="gerado a partir do nome" class="mono" />
+            <span class="hint">Gerado automaticamente; edite se quiser uma sigla.</span></div>
           <div class="f"><label>Criticidade padrão</label><Select v-model="f.criticality" :options="crits" optionLabel="l" optionValue="v" /></div></div>
-        <div class="f"><label>Nome *</label><InputText v-model="f.name" /></div>
         <div class="f"><label>Observações</label><Textarea v-model="f.notes" rows="3" /></div>
         <div class="row"><ToggleSwitch v-model="f.is_active" inputId="ia" /><label for="ia">Ativo</label></div>
-        <div class="row end"><Button label="Cancelar" text @click="dialog = false" /><Button label="Salvar" icon="pi pi-check" @click="save" :disabled="!f.code || !f.name" /></div>
+        <div class="row end"><Button label="Cancelar" text @click="dialog = false" /><Button label="Salvar" icon="pi pi-check" @click="save" :disabled="!f.name" /></div>
       </div>
     </Dialog>
   </div>
