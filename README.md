@@ -27,7 +27,7 @@ Opções úteis (depois de `sudo bash -s --`):
 |---|---|
 | `--with-local-db` | já instala o PostgreSQL local (o assistente pula direto para a criação do admin) |
 | `--domain cfgguard.noc.local` | ServerName do Apache (padrão: `hostname -f`) |
-| `--cert /caminho.crt --key /caminho.key` | certificado da sua CA (padrão: autoassinado) |
+| `--cert /caminho.crt --key /caminho.key` | certificado da sua CA (padrão: o já aplicado, ou autoassinado). Também dá para enviar pela tela **Domínio & HTTPS** |
 | `--workers 2 --concurrency 50` | instâncias de worker e coletas simultâneas por instância |
 | `--branch v0.2.0` | instala uma tag/branch específica |
 
@@ -57,7 +57,8 @@ O servidor precisa de acesso aos repositórios do Debian, ao GitHub e ao PyPI du
 4. FortiGate multi-VDOM: após o primeiro backup aparecem os alvos `Global` e um por VDOM. Vincule cada VDOM ao seu cliente na tela do ativo.
 5. **Agendas e retenção**: ajuste a agenda padrão (diária 02:00) e a política de retenção padrão.
 6. **Active Directory**: configure (prefira `ldaps://dc:636`), teste a conexão e o login e mapeie os grupos (DN completo) para Administrador, Analista NOC e Somente Leitura, ou cadastre usuários do AD um a um em **Usuários** com perfil fixo.
-7. **Telão do NOC**: gere um link de kiosk e abra-o na TV (tecla **F** para tela cheia).
+7. **Domínio & HTTPS**: informe o domínio e envie o certificado (PEM/CRT, de preferência o fullchain) e a chave privada sem senha. O CfgGuard valida, ativa no Apache e redireciona o HTTP para o domínio. O certificado fica no banco (chave cifrada) e volta sozinho numa reinstalação que use o mesmo banco e a mesma `master.key`.
+8. **Telão do NOC**: gere um link de kiosk e abra-o na TV (tecla **F** para tela cheia).
 
 Equipamento com SSH antigo (algoritmos legados)? Adicione a tag `legacy-ssh` ao ativo.
 

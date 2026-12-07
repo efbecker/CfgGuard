@@ -28,6 +28,7 @@ const groups = computed(() => [
   { label: 'Administração', items: [
     { to: '/admin/users', icon: 'pi pi-users', label: 'Usuários', role: 'admin' },
     { to: '/admin/ldap', icon: 'pi pi-sitemap', label: 'Active Directory', role: 'admin' },
+    { to: '/admin/https', icon: 'pi pi-lock', label: 'Domínio & HTTPS', role: 'admin' },
     { to: '/admin/kiosk', icon: 'pi pi-tablet', label: 'Telão do NOC', role: 'admin' },
     { to: '/admin/db-backups', icon: 'pi pi-database', label: 'Backup do banco', role: 'admin' },
     { to: '/admin/database', icon: 'pi pi-cog', label: 'Banco de dados', role: 'admin' },

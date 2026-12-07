@@ -121,3 +121,112 @@ def test_ldap_lookup_mock(monkeypatch):
     r = ldap_auth.lookup(cfg, "eduardo")
     assert r.ok and r.display_name == "Eduardo B" and r.groups == ["CN=NOC,OU=G,DC=x"]
     assert not ldap_auth.lookup(cfg, "ninguem").ok
+
+
+# ------------------------------------------------------------------ certificado HTTPS
+def _tls_pki():
+    from datetime import datetime, timedelta, timezone
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    now = datetime.now(timezone.utc)
+
+    def make(cn, issuer=None, issuer_key=None, ca=False, sans=None, days=90, start=-1):
+        key = ec.generate_private_key(ec.SECP256R1())
+        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)])
+        b = (x509.CertificateBuilder().subject_name(name).issuer_name(issuer.subject if issuer else name)
+             .public_key(key.public_key()).serial_number(x509.random_serial_number())
+             .not_valid_before(now + timedelta(days=start)).not_valid_after(now + timedelta(days=days))
+             .add_extension(x509.BasicConstraints(ca=ca, path_length=None), critical=True))
+        if sans:
+            b = b.add_extension(x509.SubjectAlternativeName([x509.DNSName(s) for s in sans]), critical=False)
+        return b.sign(issuer_key or key, hashes.SHA256()), key
+
+    root, root_key = make("Root CA", ca=True, days=3650)
+    inter, inter_key = make("Inter CA", root, root_key, ca=True, days=1000)
+    leaf, leaf_key = make("app.armazem.cloud", inter, inter_key, sans=["*.armazem.cloud", "armazem.cloud"])
+    return locals()
+
+
+def _pem(*objs):
+    from cryptography.hazmat.primitives import serialization
+
+    out = b""
+    for o in objs:
+        if hasattr(o, "private_bytes"):
+            out += o.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL,
+                                   serialization.NoEncryption())
+        else:
+            out += o.public_bytes(serialization.Encoding.PEM)
+    return base64.b64encode(out).decode()
+
+
+def test_tls_bundle_orders_chain_and_drops_root():
+    from cryptography.x509 import load_pem_x509_certificates
+
+    from cfgguard.services import tls
+
+    p = _tls_pki()
+    b = tls.build_bundle("OpenFlow.armazem.cloud", _pem(p["root"], p["inter"], p["leaf"]), _pem(p["leaf_key"]))
+    assert b.domain == "openflow.armazem.cloud" and b.chain_count == 2
+    chain = load_pem_x509_certificates(b.fullchain_pem.encode())
+    assert [c.subject for c in chain] == [p["leaf"].subject, p["inter"].subject]
+    assert b.sans == ["*.armazem.cloud", "armazem.cloud"] and b.issuer_cn == "Inter CA"
+    assert b.fingerprint.count(":") == 31 and not b.warnings
+    assert "BEGIN PRIVATE KEY" in b.key_pem
+    # cadeia num arquivo separado e domínio raiz
+    b2 = tls.build_bundle("armazem.cloud", _pem(p["leaf"]), _pem(p["leaf_key"]), _pem(p["inter"]))
+    assert b2.chain_count == 2
+    # sem intermediária: aceita, mas avisa
+    b3 = tls.build_bundle("x.armazem.cloud", _pem(p["leaf"]), _pem(p["leaf_key"]))
+    assert b3.chain_count == 1 and any("intermediário" in w for w in b3.warnings)
+
+
+def test_tls_bundle_der_certificate():
+    from cryptography.hazmat.primitives import serialization
+
+    from cfgguard.services import tls
+
+    p = _tls_pki()
+    der = base64.b64encode(p["leaf"].public_bytes(serialization.Encoding.DER)).decode()
+    assert tls.build_bundle("a.armazem.cloud", der, _pem(p["leaf_key"]), _pem(p["inter"])).chain_count == 2
+
+
+def test_tls_bundle_rejections():
+    import pytest
+    from cryptography.hazmat.primitives import serialization
+
+    from cfgguard.services import tls
+
+    p = _tls_pki()
+    cert, key = _pem(p["inter"], p["leaf"]), _pem(p["leaf_key"])
+    cases = [
+        (("a.b.armazem.cloud", cert, key), "não cobre"),          # wildcard só cobre um nível
+        (("outro.com.br", cert, key), "não cobre"),
+        (("armazem.cloud", _pem(p["leaf"]), _pem(p["inter_key"])), "não corresponde"),
+        (("not a domain", cert, key), "domínio completo"),
+        (("a.armazem.cloud", base64.b64encode(b"lixo").decode(), key), "não é um certificado"),
+    ]
+    for args, msg in cases:
+        with pytest.raises(tls.TlsError, match=msg):
+            tls.build_bundle(*args)
+    enc = p["leaf_key"].private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                      serialization.BestAvailableEncryption(b"segredo123"))
+    with pytest.raises(tls.TlsError, match="senha"):
+        tls.build_bundle("a.armazem.cloud", cert, base64.b64encode(enc).decode())
+    from datetime import datetime, timedelta, timezone
+
+    with pytest.raises(tls.TlsError, match="venceu"):
+        tls.build_bundle("a.armazem.cloud", cert, key, now=datetime.now(timezone.utc) + timedelta(days=200))
+
+
+def test_tls_name_matches():
+    from cfgguard.services.tls import name_matches
+
+    assert name_matches("*.armazem.cloud", "openflow.armazem.cloud")
+    assert not name_matches("*.armazem.cloud", "armazem.cloud")
+    assert not name_matches("*.armazem.cloud", "a.b.armazem.cloud")
+    assert name_matches("Armazem.Cloud", "armazem.cloud.")

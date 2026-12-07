@@ -1,3 +1,6 @@
-# CfgGuard: o assistente web pode provisionar o PostgreSQL LOCAL apenas por este script (root:root 0755, validado).
+# CfgGuard: a aplicação web só pode rodar como root estes scripts (root:root 0755, validados).
+#  - provision-pg.sh: assistente que provisiona o PostgreSQL LOCAL
+#  - apply-tls.sh --staged/--self-signed: aplica o certificado HTTPS enviado na tela Domínio & HTTPS
 Defaults:cfgguard !requiretty
 cfgguard ALL=(root) NOPASSWD: /opt/cfgguard/deploy/scripts/provision-pg.sh
+cfgguard ALL=(root) NOPASSWD: /opt/cfgguard/deploy/scripts/apply-tls.sh --staged --domain *, /opt/cfgguard/deploy/scripts/apply-tls.sh --self-signed, /opt/cfgguard/deploy/scripts/apply-tls.sh --self-signed --domain *

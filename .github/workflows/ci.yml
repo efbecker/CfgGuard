@@ -30,4 +30,4 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: shellcheck -S warning install.sh deploy/scripts/provision-pg.sh
+      - run: shellcheck -S warning install.sh deploy/scripts/provision-pg.sh deploy/scripts/apply-tls.sh
