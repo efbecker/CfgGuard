@@ -25,6 +25,7 @@ const routes = [
       { path: 'admin/audit', name: 'audit', component: () => import('./views/admin/AuditView.vue'), meta: { title: 'Auditoria', role: 'admin' } },
       { path: 'admin/db-backups', name: 'dbbackups', component: () => import('./views/admin/DbBackupsView.vue'), meta: { title: 'Backup do banco', role: 'admin' } },
       { path: 'admin/database', name: 'database', component: () => import('./views/admin/DatabaseView.vue'), meta: { title: 'Banco de dados', role: 'admin' } },
+      { path: 'admin/https', name: 'https', component: () => import('./views/admin/HttpsView.vue'), meta: { title: 'Domínio & HTTPS', role: 'admin' } },
       { path: 'admin/kiosk', name: 'kiosk', component: () => import('./views/admin/KioskView.vue'), meta: { title: 'Telão do NOC', role: 'admin' } },
       { path: 'admin/settings', name: 'settings', component: () => import('./views/admin/SettingsView.vue'), meta: { title: 'Configurações gerais' } },
       { path: 'forbidden', name: 'forbidden', component: () => import('./views/ForbiddenView.vue'), meta: { title: 'Acesso negado' } },

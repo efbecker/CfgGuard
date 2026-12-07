@@ -1,4 +1,4 @@
-"""Administração: usuários, LDAP, configurações, agendas, retenção, auditoria, kiosk, backup do banco."""
+"""Administração: usuários, LDAP, configurações, agendas, retenção, auditoria, kiosk, backup do banco, HTTPS."""
 from __future__ import annotations
 
 import asyncio
@@ -16,7 +16,7 @@ from ..auth import SESSION_COOKIE, hash_password, require_admin, require_operato
 from ..scheduler import next_run
 from ..security import crypto
 from ..security import filecrypt
-from ..services import dbbackup
+from ..services import dbbackup, tls
 from ..services.backup import enqueue_system_job
 from ..settings import load_settings
 from .util import build_insert, build_update, fk_error, not_found, unique_error
@@ -706,3 +706,76 @@ async def download_db_backup(bid: int, request: Request, user=Depends(require_ad
         raise HTTPException(410, "Arquivo não está mais no disco")
     await audit.record("dbbackup.download", user=user, request=request, object_id=bid, details={"file": r["file_name"]})
     return FileResponse(path, media_type="application/octet-stream", filename=r["file_name"])
+
+
+# ------------------------------------------------------------------ domínio & HTTPS
+class TlsIn(BaseModel):
+    domain: str = Field(min_length=3, max_length=253)
+    certificate: str = Field(min_length=1, max_length=400_000)   # conteúdo em base64 (PEM, CRT ou DER)
+    private_key: str = Field(min_length=1, max_length=400_000)
+    chain: str | None = Field(None, max_length=400_000)
+
+
+@router.get("/tls")
+async def get_tls(user=Depends(require_admin)):
+    return tls.describe(await tls.load_row())
+
+
+@router.post("/tls/validate")
+async def validate_tls(body: TlsIn, user=Depends(require_admin)):
+    """Só valida (não aplica): mostra o que seria instalado."""
+    try:
+        b = tls.build_bundle(body.domain, body.certificate, body.private_key, body.chain)
+    except tls.TlsError as e:
+        raise HTTPException(400, str(e))
+    return {"domain": b.domain, "subject_cn": b.subject_cn, "issuer_cn": b.issuer_cn, "sans": b.sans,
+            "not_before": b.not_before, "not_after": b.not_after, "fingerprint": b.fingerprint,
+            "chain_count": b.chain_count, "warnings": b.warnings}
+
+
+@router.post("/tls")
+async def upload_tls(body: TlsIn, request: Request, user=Depends(require_admin)):
+    try:
+        b = tls.build_bundle(body.domain, body.certificate, body.private_key, body.chain)
+    except tls.TlsError as e:
+        await audit.record("tls.upload", user=user, request=request, object_type="tls", success=False,
+                           details={"domain": body.domain, "error": str(e)})
+        raise HTTPException(400, str(e))
+    ok, out = await tls.apply_bundle(b.domain, b.fullchain_pem, b.key_pem)
+    details = {"domain": b.domain, "fingerprint": b.fingerprint, "issuer": b.issuer_cn,
+               "not_after": b.not_after.isoformat()}
+    if not ok:
+        await audit.record("tls.upload", user=user, request=request, object_type="tls", success=False,
+                           details={**details, "error": out})
+        raise HTTPException(400, f"O certificado é válido, mas não foi possível ativá-lo: {out}")
+    await tls.save_bundle(b, user["username"])
+    await tls.mark_applied(True, f"Aplicado: https://{b.domain}/")
+    await audit.record("tls.upload", user=user, request=request, object_type="tls", details=details)
+    return {**tls.describe(await tls.load_row()), "warnings": b.warnings, "url": f"https://{b.domain}/"}
+
+
+@router.post("/tls/reapply")
+async def reapply_tls(request: Request, user=Depends(require_admin)):
+    if await tls.load_row() is None:
+        raise not_found("Certificado")
+    ok, out = await tls.apply_stored()
+    await audit.record("tls.reapply", user=user, request=request, object_type="tls", success=ok,
+                       details=None if ok else {"error": out})
+    if not ok:
+        raise HTTPException(400, out)
+    return tls.describe(await tls.load_row())
+
+
+@router.delete("/tls")
+async def remove_tls(request: Request, user=Depends(require_admin)):
+    r = await tls.load_row()
+    if r is None:
+        raise not_found("Certificado")
+    ok, out = await tls.apply_self_signed()
+    if not ok:
+        await audit.record("tls.remove", user=user, request=request, object_type="tls", success=False,
+                           details={"domain": r["domain"], "error": out})
+        raise HTTPException(400, f"Não foi possível voltar ao certificado autoassinado: {out}")
+    await db.pool().execute("DELETE FROM tls_certificate WHERE id = 1")
+    await audit.record("tls.remove", user=user, request=request, object_type="tls", details={"domain": r["domain"]})
+    return tls.describe(None)

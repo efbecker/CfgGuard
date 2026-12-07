@@ -13,6 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from . import __version__, db
 from .routers import admin, auth_routes, dashboard, devices, inventory, setup
 from .seeds import apply_seeds
+from .services import tls
 from .settings import load_settings
 
 log = logging.getLogger("cfgguard.web")
@@ -27,6 +28,8 @@ async def connect_database(app: FastAPI, dsn: str) -> None:
         await apply_seeds(conn)
     app.state.db_error = None
     log.info("Banco de dados conectado")
+    # reinstalação com o mesmo banco: traz de volta o certificado HTTPS do domínio
+    app.state.tls_task = asyncio.create_task(tls.ensure_applied_on_startup())
 
 
 async def _connect_loop(app: FastAPI) -> None:

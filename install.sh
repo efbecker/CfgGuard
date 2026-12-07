@@ -8,7 +8,8 @@
 #   --repo URL            repositório Git            (CFGGUARD_REPO, padrão: https://github.com/efbecker/CfgGuard.git)
 #   --branch NOME         branch ou tag               (CFGGUARD_BRANCH, padrão: main)
 #   --domain FQDN         ServerName do Apache        (padrão: hostname -f)
-#   --cert ARQ --key ARQ  certificado TLS próprio     (padrão: autoassinado em /etc/cfgguard/tls)
+#   --cert ARQ --key ARQ  certificado TLS próprio     (padrão: o já aplicado, ou autoassinado em /etc/cfgguard/tls)
+#                         Também dá para enviar o certificado pela tela Administração → Domínio & HTTPS.
 #   --with-local-db       instala o PostgreSQL local agora (senão, use o assistente web)
 #   --workers N           instâncias de worker        (padrão: 1, cada uma com 50 coletas simultâneas)
 #   --concurrency N       coletas simultâneas por worker (padrão: 50)
@@ -39,7 +40,7 @@ main() {
       --workers) WORKERS="$2"; shift 2 ;;
       --concurrency) CONCURRENCY="$2"; shift 2 ;;
       --skip-apache) SKIP_APACHE=1; shift ;;
-      -h|--help) sed -n '2,20p' "$0" 2>/dev/null || true; exit 0 ;;
+      -h|--help) sed -n '2,21p' "$0" 2>/dev/null || true; exit 0 ;;
       *) die "opção desconhecida: $1" ;;
     esac
   done
@@ -60,8 +61,9 @@ main() {
   setup_sudoers
   [ "$WITH_LOCAL_DB" = "1" ] && setup_local_db
   run_migrations
-  setup_systemd
+  # Apache antes dos serviços: ao subir, a aplicação reaplica o certificado guardado no banco (reinstalação)
   [ "$SKIP_APACHE" = "1" ] || setup_apache
+  setup_systemd
   finish
 }
 
@@ -109,6 +111,7 @@ create_user() {
     ok "usuário $SVC_USER já existe"
   fi
   install -d -o "$SVC_USER" -g "$SVC_USER" -m 0750 "$DATA" "$DATA/db-backups" "$DATA/provisioning"
+  install -d -o "$SVC_USER" -g "$SVC_USER" -m 0700 "$DATA/tls-staging"
 }
 
 fetch_code() {
@@ -126,7 +129,7 @@ fetch_code() {
     ok "clonado em $APP_DIR ($(git -C "$APP_DIR" rev-parse --short HEAD))"
   fi
   chown -R root:root "$APP_DIR"
-  chmod 0755 "$APP_DIR" "$APP_DIR/deploy/scripts/provision-pg.sh"
+  chmod 0755 "$APP_DIR" "$APP_DIR/deploy/scripts/provision-pg.sh" "$APP_DIR/deploy/scripts/apply-tls.sh"
   [ -f "$APP_DIR/frontend/dist/index.html" ] || die "frontend compilado ausente em $APP_DIR/frontend/dist"
 }
 
@@ -236,28 +239,36 @@ setup_systemd() {
 
 setup_apache() {
   step "Apache2 (VirtualHost HTTPS + proxy reverso)"
-  [ -n "$DOMAIN" ] || DOMAIN="$(hostname -f 2>/dev/null || hostname)"
-  if [ -z "$CERT" ] || [ -z "$KEY" ]; then
-    CERT="$ETC/tls/cfgguard.crt"; KEY="$ETC/tls/cfgguard.key"
-    if [ ! -f "$CERT" ] || [ ! -f "$KEY" ]; then
-      install -d -m 0750 -o root -g root "$ETC/tls"
-      local san="DNS:$DOMAIN,DNS:localhost,IP:127.0.0.1"
-      for ip in $(hostname -I 2>/dev/null); do san="$san,IP:$ip"; done
-      openssl req -x509 -newkey rsa:3072 -nodes -days 3650 -subj "/CN=$DOMAIN/O=CfgGuard" \
-        -addext "subjectAltName=$san" -keyout "$KEY" -out "$CERT" >/dev/null 2>&1
-      chmod 0600 "$KEY"; chmod 0644 "$CERT"
-      ok "certificado autoassinado gerado ($CERT) — substitua por um da sua CA com --cert/--key"
+  local script="$APP_DIR/deploy/scripts/apply-tls.sh" active="$ETC/tls/active.env" out
+  local args=()
+  if [ -n "$CERT" ] || [ -n "$KEY" ]; then
+    [ -r "$CERT" ] && [ -r "$KEY" ] || die "certificado/chave TLS não encontrados: $CERT / $KEY"
+    [ -n "$DOMAIN" ] || DOMAIN="$(hostname -f 2>/dev/null || hostname)"
+    args=(--cert "$CERT" --key "$KEY" --domain "$DOMAIN")
+  elif [ -r "$active" ]; then
+    # atualização: mantém o certificado em uso (inclusive o enviado pela tela Domínio & HTTPS)
+    args=(--reapply)
+    [ -n "$DOMAIN" ] && args+=(--domain "$DOMAIN")
+  else
+    local prev_crt prev_key
+    prev_crt="$(sed -nE 's/^[[:space:]]*SSLCertificateFile[[:space:]]+//p' /etc/apache2/sites-available/cfgguard.conf 2>/dev/null | head -1)"
+    prev_key="$(sed -nE 's/^[[:space:]]*SSLCertificateKeyFile[[:space:]]+//p' /etc/apache2/sites-available/cfgguard.conf 2>/dev/null | head -1)"
+    if [ -n "$prev_crt" ] && [ "$prev_crt" != "$ETC/tls/cfgguard.crt" ] && [ -r "$prev_crt" ] && [ -r "$prev_key" ]; then
+      # instalação antiga feita com --cert/--key: continua com o mesmo certificado
+      [ -n "$DOMAIN" ] || DOMAIN="$(sed -nE 's/^[[:space:]]*ServerName[[:space:]]+//p' /etc/apache2/sites-available/cfgguard.conf | head -1)"
+      args=(--cert "$prev_crt" --key "$prev_key" --domain "$DOMAIN")
+    else
+      [ -n "$DOMAIN" ] || DOMAIN="$(hostname -f 2>/dev/null || hostname)"
+      args=(--self-signed --domain "$DOMAIN")
     fi
   fi
-  [ -r "$CERT" ] && [ -r "$KEY" ] || die "certificado/chave TLS não encontrados: $CERT / $KEY"
-  a2enmod -q ssl proxy proxy_http headers rewrite >/dev/null
-  sed -e "s|__SERVER_NAME__|$DOMAIN|g" -e "s|__CERT_FILE__|$CERT|g" -e "s|__KEY_FILE__|$KEY|g" \
-    "$APP_DIR/deploy/apache/cfgguard.conf.tpl" > /etc/apache2/sites-available/cfgguard.conf
-  a2dissite -q 000-default default-ssl >/dev/null 2>&1 || true
-  a2ensite -q cfgguard >/dev/null
-  apache2ctl configtest >/dev/null 2>&1 || { apache2ctl configtest; die "configuração do Apache inválida"; }
-  if has_systemd; then systemctl enable --quiet apache2; systemctl reload-or-restart apache2; fi
-  ok "https://$DOMAIN/"
+  out="$("$script" "${args[@]}" 2>&1)" || { echo "$out" | sed 's/^/    /'; die "não foi possível configurar o HTTPS no Apache"; }
+  DOMAIN="$(echo "$out" | sed -nE 's/.*CFGGUARD_TLS_OK .*domain=([^ ]+).*/\1/p')"
+  if echo "$out" | grep -q "mode=custom"; then
+    ok "https://$DOMAIN/ (certificado do domínio)"
+  else
+    ok "https://$DOMAIN/ (autoassinado: envie o certificado do domínio em Administração → Domínio & HTTPS)"
+  fi
 }
 
 finish() {

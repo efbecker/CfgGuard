@@ -1,8 +1,11 @@
-# CfgGuard — gerado pelo install.sh. Edições manuais são sobrescritas na próxima atualização.
+# CfgGuard — gerado por deploy/scripts/apply-tls.sh (install.sh e tela Domínio & HTTPS).
+# Edições manuais são sobrescritas na próxima atualização ou troca de certificado.
 <VirtualHost *:80>
     ServerName __SERVER_NAME__
     RewriteEngine On
-    RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [R=301,L]
+    # com certificado de domínio, todo acesso HTTP vai para o domínio; o HTTPS por IP continua respondendo
+    # (com alerta do navegador) para não perder o acesso se o DNS ainda não estiver certo
+    RewriteRule ^ https://__REDIRECT_HOST__%{REQUEST_URI} [R=301,L]
 </VirtualHost>
 
 <VirtualHost *:443>
